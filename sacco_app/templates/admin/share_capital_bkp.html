@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="container-fluid">
+  <div class="d-flex flex-wrap justify-content-between align-items-center mb-3">
+    <div><h3 class="mb-1">Share Capital Allocation</h3><div class="text-muted">Monthly transfer from member savings to share capital</div></div>
+    <span class="badge bg-primary fs-6">KSh {{ '{:,.2f}'.format(deduction) }} maximum per member</span>
+  </div>
+  <div class="row g-3 mb-4">
+    <div class="col-md-3"><div class="card shadow-sm"><div class="card-body"><div class="text-muted">Eligible members</div><div class="fs-3 fw-bold">{{ totals.eligible }}</div></div></div></div>
+    <div class="col-md-3"><div class="card shadow-sm"><div class="card-body"><div class="text-muted">Members skipped</div><div class="fs-3 fw-bold">{{ totals.skipped }}</div></div></div></div>
+    <div class="col-md-3"><div class="card shadow-sm"><div class="card-body"><div class="text-muted">Proposed allocation</div><div class="fs-3 fw-bold">KSh {{ '{:,.2f}'.format(totals.amount) }}</div></div></div></div>
+    <div class="col-md-3"><div class="card shadow-sm"><div class="card-body"><div class="text-muted">Posting period</div><div class="fs-3 fw-bold">{{ current_period }}</div></div></div></div>
+  </div>
+  <div class="alert alert-info">The proposed deduction is the minimum of KSh 2,000, available savings and the remaining share-capital limit. A member with insufficient savings receives a partial deduction. Members at their limit are skipped.</div>
+  <div class="card shadow-sm mb-4">
+    <div class="card-header fw-semibold">Preview allocation</div>
+    <div class="card-body">
+      <div class="table-responsive">
+        <table class="table table-sm table-striped table-hover align-middle">
+          <thead><tr><th>Member No.</th><th>Member</th><th class="text-end">Savings</th><th class="text-end">Share Capital</th><th class="text-end">Limit</th><th class="text-end">Deduction</th><th class="text-end">Savings After</th><th>Status</th></tr></thead>
+          <tbody>
+          {% for r in rows %}
+            <tr><td>{{ r.member_no }}</td><td>{{ r.member_name }}</td><td class="text-end">{{ '{:,.2f}'.format(r.savings_balance) }}</td><td class="text-end">{{ '{:,.2f}'.format(r.share_balance) }}</td><td class="text-end">{{ '{:,.2f}'.format(r.share_limit) }}</td><td class="text-end fw-semibold">{{ '{:,.2f}'.format(r.deduction) }}</td><td class="text-end">{{ '{:,.2f}'.format(r.savings_after) }}</td><td>{% if r.deduction > 0 %}<span class="badge bg-success">{{ r.status }}</span>{% else %}<span class="badge bg-secondary">{{ r.status }}</span>{% endif %}</td></tr>
+          {% else %}<tr><td colspan="8" class="text-center text-muted">No members with both active savings and share-capital accounts were found.</td></tr>{% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <form method="post" action="{{ url_for('admin.execute_share_capital_allocation') }}" onsubmit="return confirm('Post this monthly share-capital allocation? This action will update member and control-account balances and cannot be repeated for the same month.');" class="row g-2 align-items-end">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <div class="col-sm-4 col-md-3"><label class="form-label">Allocation month</label><input class="form-control" type="month" name="period" value="{{ current_period }}" required></div>
+        <div class="col-sm-8 col-md-4"><button class="btn btn-primary" type="submit" {% if totals.eligible == 0 %}disabled{% endif %}>Execute Allocation</button></div>
+      </form>
+      <small class="text-muted d-block mt-2">Execution is admin-only. A unique monthly batch prevents a second posting for the same month.</small>
+    </div>
+  </div>
+  <div class="card shadow-sm"><div class="card-header fw-semibold">Recent batches</div><div class="table-responsive"><table class="table table-sm table-hover mb-0"><thead><tr><th>Batch</th><th>Period</th><th>Status</th><th>Members</th><th class="text-end">Total</th><th>Executed by</th><th></th></tr></thead><tbody>
+  {% for b in batches %}<tr><td>{{ b.batch_ref }}</td><td>{{ b.period }}</td><td>{{ b.status }}</td><td>{{ b.member_count or 0 }}</td><td class="text-end">KSh {{ '{:,.2f}'.format(b.total_amount or 0) }}</td><td>{{ b.executed_by }}</td><td><a class="btn btn-sm btn-outline-primary" href="{{ url_for('admin.share_capital_batch_detail', batch_id=b.id) }}">View</a></td></tr>{% else %}<tr><td colspan="7" class="text-center text-muted">No batches posted yet.</td></tr>{% endfor %}
+  </tbody></table></div></div>
+</div>
+{% endblock %}

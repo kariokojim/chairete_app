@@ -1,0 +1,617 @@
+html
+{% extends "base.html" %}
+
+{% block content %}
+
+<div class="container mt-3">
+
+    <!-- =========================================================
+         HEADER
+    ========================================================== -->
+
+    <div class="d-flex justify-content-between align-items-center mb-3">
+
+        <div>
+            <h4 class="mb-1">Loan Balances</h4>
+
+            <div class="text-muted">
+                {{ month_name }} {{ year }}
+            </div>
+        </div>
+
+        <a href="{{ url_for('admin.monthly_balances',
+                            year=year,
+                            month=month) }}"
+           class="btn btn-secondary">
+            ← Monthly Balances
+        </a>
+
+    </div>
+
+
+    <!-- =========================================================
+         PERIOD FILTER
+    ========================================================== -->
+
+    <div class="card mb-3">
+        <div class="card-body">
+
+            <form method="GET"
+                  action="{{ url_for('admin.loan_balances') }}"
+                  class="row g-2 align-items-end">
+
+                <div class="col-md-4">
+
+                    <label class="form-label">
+                        Month
+                    </label>
+
+                    <select name="month"
+                            class="form-control"
+                            required>
+
+                        {% for m in range(1, 13) %}
+
+                        <option value="{{ m }}"
+                            {% if m == month %}selected{% endif %}>
+
+                            {{ month_names[m] if month_names is defined
+                               else m }}
+
+                        </option>
+
+                        {% endfor %}
+
+                    </select>
+
+                </div>
+
+
+                <div class="col-md-4">
+
+                    <label class="form-label">
+                        Year
+                    </label>
+
+                    <select name="year"
+                            class="form-control"
+                            required>
+
+                        {% for y in range(2025, 2031) %}
+
+                        <option value="{{ y }}"
+                            {% if y == year %}selected{% endif %}>
+
+                            {{ y }}
+
+                        </option>
+
+                        {% endfor %}
+
+                    </select>
+
+                </div>
+
+
+                <div class="col-md-4">
+
+                    <button type="submit"
+                            class="btn btn-primary w-100">
+
+                        View Loan Balances
+
+                    </button>
+
+                </div>
+
+            </form>
+
+        </div>
+    </div>
+
+
+    <!-- =========================================================
+         SUMMARY CARDS
+    ========================================================== -->
+
+    <div class="row g-3 mb-4">
+
+        <!-- MEMBERS -->
+
+        <div class="col-md-3">
+
+            <div class="card shadow-sm h-100">
+
+                <div class="card-body">
+
+                    <div class="text-muted small">
+                        Members With Loans
+                    </div>
+
+                    <h3 class="mb-0">
+                        {{ members_with_loans }}
+                    </h3>
+
+                </div>
+
+            </div>
+
+        </div>
+
+
+        <!-- OUTSTANDING PRINCIPAL -->
+
+        <div class="col-md-3">
+
+            <div class="card shadow-sm h-100">
+
+                <div class="card-body">
+
+                    <div class="text-muted small">
+                        Outstanding Principal
+                    </div>
+
+                    <h4 class="mb-0">
+                        {{ "{:,.2f}".format(outstanding_principal or 0) }}
+                    </h4>
+
+                </div>
+
+            </div>
+
+        </div>
+
+
+        <!-- PRINCIPAL PAID -->
+
+        <div class="col-md-3">
+
+            <div class="card shadow-sm h-100">
+
+                <div class="card-body">
+
+                    <div class="text-muted small">
+                        Principal Paid
+                    </div>
+
+                    <h4 class="mb-0">
+                        {{ "{:,.2f}".format(principal_paid or 0) }}
+                    </h4>
+
+                </div>
+
+            </div>
+
+        </div>
+
+
+        <!-- PRINCIPAL ARREARS -->
+
+        <div class="col-md-3">
+
+            <div class="card shadow-sm h-100">
+
+                <div class="card-body">
+
+                    <div class="text-muted small">
+                        Principal Arrears
+                    </div>
+
+                    <h4 class="mb-0">
+                        {{ "{:,.2f}".format(principal_arrears or 0) }}
+                    </h4>
+
+                </div>
+
+            </div>
+
+        </div>
+
+
+        <!-- LOAN DISBURSED -->
+
+        <div class="col-md-3">
+
+            <div class="card shadow-sm h-100">
+
+                <div class="card-body">
+
+                    <div class="text-muted small">
+                        Loan Disbursed
+                    </div>
+
+                    <h4 class="mb-0">
+                        {{ "{:,.2f}".format(loan_disbursed or 0) }}
+                    </h4>
+
+                </div>
+
+            </div>
+
+        </div>
+
+    </div>
+
+
+    <!-- =========================================================
+         INTEREST SUMMARY
+    ========================================================== -->
+
+    <div class="row g-3 mb-4">
+
+        <!-- INTEREST ACCRUED -->
+
+        <div class="col-md-4">
+
+            <div class="card shadow-sm h-100">
+
+                <div class="card-body">
+
+                    <div class="text-muted small">
+                        Interest Accrued
+                    </div>
+
+                    <h4 class="mb-0">
+                        {{ "{:,.2f}".format(interest_accrued or 0) }}
+                    </h4>
+
+                </div>
+
+            </div>
+
+        </div>
+
+
+        <!-- INTEREST DUE -->
+
+        <div class="col-md-4">
+
+            <div class="card shadow-sm h-100">
+
+                <div class="card-body">
+
+                    <div class="text-muted small">
+                        Interest Due
+                    </div>
+
+                    <h4 class="mb-0">
+                        {{ "{:,.2f}".format(interest_due or 0) }}
+                    </h4>
+
+                </div>
+
+            </div>
+
+        </div>
+
+
+        <!-- INTEREST PAID -->
+
+        <div class="col-md-4">
+
+            <div class="card shadow-sm h-100">
+
+                <div class="card-body">
+
+                    <div class="text-muted small">
+                        Interest Paid
+                    </div>
+
+                    <h4 class="mb-0">
+                        {{ "{:,.2f}".format(interest_paid or 0) }}
+                    </h4>
+
+                </div>
+
+            </div>
+
+        </div>
+
+    </div>
+
+
+    <!-- =========================================================
+         LOAN TABLE
+    ========================================================== -->
+
+    <div class="card shadow-sm">
+
+        <div class="card-header">
+
+            <strong>
+                Members With Outstanding Loans —
+                {{ month_name }} {{ year }}
+            </strong>
+
+        </div>
+
+
+        <div class="card-body p-0">
+
+            {% if loans %}
+
+            <div class="table-responsive">
+
+                <table class="table table-bordered
+                              table-sm table-hover mb-0">
+
+                    <thead class="table-light">
+
+                        <tr>
+
+                            <th>Member No</th>
+
+                            <th>Member Name</th>
+
+                            <th class="text-end">
+                                Opening Principal
+                            </th>
+
+                            <th class="text-end">
+                                Disbursed
+                            </th>
+
+                            <th class="text-end">
+                                Principal Due
+                            </th>
+
+                            <th class="text-end">
+                                Principal Paid
+                            </th>
+
+                            <th class="text-end">
+                                Principal Arrears
+                            </th>
+
+                            <th class="text-end">
+                                Outstanding Principal
+                            </th>
+
+                            <th class="text-end">
+                                Interest Accrued
+                            </th>
+
+                            <th class="text-end">
+                                Interest Due
+                            </th>
+
+                            <th class="text-end">
+                                Interest Paid
+                            </th>
+
+                        </tr>
+
+                    </thead>
+
+
+                    <tbody>
+
+                        {% for row in loans %}
+
+                        <tr style="cursor:pointer"
+                            onclick="window.location='{{ url_for(
+                                'admin.member_balance',
+                                member_no=row.member.member_no
+                            ) }}'">
+
+                            <td>
+
+                                <strong>
+                                    {{ row.member.member_no }}
+                                </strong>
+
+                            </td>
+
+
+                            <td>
+
+                                {{ row.member.name }}
+
+                            </td>
+
+
+                            <td class="text-end">
+
+                                {{ "{:,.2f}".format(
+                                    row.opening_balance_loan or 0
+                                ) }}
+
+                            </td>
+
+
+                            <td class="text-end">
+
+                                {{ "{:,.2f}".format(
+                                    row.loan_disbursed or 0
+                                ) }}
+
+                            </td>
+
+
+                            <td class="text-end">
+
+                                {{ "{:,.2f}".format(
+                                    row.principal_due or 0
+                                ) }}
+
+                            </td>
+
+
+                            <td class="text-end">
+
+                                {{ "{:,.2f}".format(
+                                    row.loan_paid or 0
+                                ) }}
+
+                            </td>
+
+
+                            <td class="text-end">
+
+                                {{ "{:,.2f}".format(
+                                    row.principal_arrears or 0
+                                ) }}
+
+                            </td>
+
+
+                            <td class="text-end">
+
+                                <strong>
+
+                                    {{ "{:,.2f}".format(
+                                        row.closing_balance_loan or 0
+                                    ) }}
+
+                                </strong>
+
+                            </td>
+
+
+                            <td class="text-end">
+
+                                {{ "{:,.2f}".format(
+                                    row.interest_accrued or 0
+                                ) }}
+
+                            </td>
+
+
+                            <td class="text-end">
+
+                                {{ "{:,.2f}".format(
+                                    row.interest_due or 0
+                                ) }}
+
+                            </td>
+
+
+                            <td class="text-end">
+
+                                {{ "{:,.2f}".format(
+                                    row.interest_paid or 0
+                                ) }}
+
+                            </td>
+
+                        </tr>
+
+                        {% endfor %}
+
+                    </tbody>
+
+
+                    <!-- =================================================
+                         TOTAL ROW
+                    ================================================== -->
+
+                    <tfoot class="table-secondary">
+
+                        <tr>
+
+                            <th colspan="2">
+                                TOTAL
+                            </th>
+
+                            <th></th>
+
+                            <th class="text-end">
+
+                                {{ "{:,.2f}".format(
+                                    loan_disbursed or 0
+                                ) }}
+
+                            </th>
+
+                            <th class="text-end">
+
+                                {{ "{:,.2f}".format(
+                                    principal_due or 0
+                                ) }}
+
+                            </th>
+
+                            <th class="text-end">
+
+                                {{ "{:,.2f}".format(
+                                    principal_paid or 0
+                                ) }}
+
+                            </th>
+
+                            <th class="text-end">
+
+                                {{ "{:,.2f}".format(
+                                    principal_arrears or 0
+                                ) }}
+
+                            </th>
+
+                            <th class="text-end">
+
+                                {{ "{:,.2f}".format(
+                                    outstanding_principal or 0
+                                ) }}
+
+                            </th>
+
+                            <th class="text-end">
+
+                                {{ "{:,.2f}".format(
+                                    interest_accrued or 0
+                                ) }}
+
+                            </th>
+
+                            <th class="text-end">
+
+                                {{ "{:,.2f}".format(
+                                    interest_due or 0
+                                ) }}
+
+                            </th>
+
+                            <th class="text-end">
+
+                                {{ "{:,.2f}".format(
+                                    interest_paid or 0
+                                ) }}
+
+                            </th>
+
+                        </tr>
+
+                    </tfoot>
+
+                </table>
+
+            </div>
+
+            {% else %}
+
+            <div class="p-4 text-center text-muted">
+
+                <h5>
+                    No members have an outstanding loan
+                    for {{ month_name }} {{ year }}.
+                </h5>
+
+                <p class="mb-0">
+                    Check that the selected month has been
+                    processed and that
+                    <code>closing_balance_loan</code>
+                    contains the expected balances.
+                </p>
+
+            </div>
+
+            {% endif %}
+
+        </div>
+
+    </div>
+
+</div>
+
+{% endblock %}
+

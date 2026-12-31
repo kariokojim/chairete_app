@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="container-fluid">
+  <div class="d-flex flex-wrap justify-content-between align-items-center mb-3">
+    <div>
+      <h3 class="mb-1">Share Capital</h3>
+      <div class="text-muted">One-time member target, periodically reviewed by the Board. Allocation is made from the member's entire available savings balance.</div>
+    </div>
+    <span class="badge bg-primary fs-6">Current target: KSh {{ '{:,.2f}'.format(target) }}</span>
+  </div>
+
+  <div class="row g-3 mb-4">
+    <div class="col-md-3"><div class="card shadow-sm h-100"><div class="card-body"><div class="text-muted">Eligible members</div><div class="fs-3 fw-bold">{{ totals.eligible }}</div></div></div></div>
+    <div class="col-md-3"><div class="card shadow-sm h-100"><div class="card-body"><div class="text-muted">Members already at target / no savings</div><div class="fs-3 fw-bold">{{ totals.skipped }}</div></div></div></div>
+    <div class="col-md-3"><div class="card shadow-sm h-100"><div class="card-body"><div class="text-muted">Available for allocation</div><div class="fs-3 fw-bold">KSh {{ '{:,.2f}'.format(totals.amount) }}</div></div></div></div>
+    <div class="col-md-3"><div class="card shadow-sm h-100"><div class="card-body"><div class="text-muted">Current target</div><div class="fs-3 fw-bold">KSh {{ '{:,.2f}'.format(target) }}</div></div></div></div>
+  </div>
+
+  <div class="card shadow-sm mb-4">
+    <div class="card-header fw-semibold">Board-approved target settings</div>
+    <div class="card-body">
+      <p class="text-muted small">Changing the target does not make an immediate deduction. It changes the maximum share capital balance members may build towards. The new target takes effect for the next manual allocation run. Updating the target does not initiate an allocation.</p>
+      <form method="post" action="{{ url_for('admin.update_share_capital_settings') }}" class="row g-3 align-items-end">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <div class="col-md-3"><label class="form-label">New target (KSh)</label><input class="form-control" type="number" name="target_amount" min="0.01" step="0.01" value="{{ target }}" required></div>
+        <div class="col-md-3"><label class="form-label">Effective date</label><input class="form-control" type="date" name="effective_date" value="{{ today }}" required></div>
+        <div class="col-md-4"><label class="form-label">Board minute / approval reference</label><input class="form-control" type="text" name="approval_reference" maxlength="100" placeholder="e.g. Board Minute 04/2026" required></div>
+        <div class="col-md-2"><button class="btn btn-outline-primary w-100" type="submit">Update target</button></div>
+      </form>
+      {% if setting %}<div class="small text-muted mt-2">Last approved change: {{ setting.approval_reference }} · Effective {{ setting.effective_date }} · Updated by {{ setting.updated_by }}</div>{% endif %}
+    </div>
+  </div>
+
+  <div class="alert alert-info">Allocation = the lower of the member's entire available savings balance and the outstanding amount needed to reach the current target. There is no monthly cap and no fixed KSh 2,000 deduction. Members already at target are skipped. Allocation runs only when an authorised administrator clicks Run Allocation; deposits do not trigger it.</div>
+
+  <div class="card shadow-sm mb-4">
+    <div class="card-header fw-semibold">Allocation preview</div>
+    <div class="card-body">
+      <div class="table-responsive">
+        <table class="table table-sm table-striped table-hover align-middle">
+          <thead><tr><th>Member No.</th><th>Member</th><th class="text-end">Entire savings balance</th><th class="text-end">Current share capital</th><th class="text-end">Target</th><th class="text-end">Outstanding</th><th class="text-end">Proposed allocation</th><th>Status</th></tr></thead>
+          <tbody>
+          {% for r in rows %}
+            <tr>
+              <td>{{ r.member_no }}</td><td>{{ r.member_name }}</td>
+              <td class="text-end">{{ '{:,.2f}'.format(r.savings_balance) }}</td>
+              <td class="text-end">{{ '{:,.2f}'.format(r.share_balance) }}</td>
+              <td class="text-end">{{ '{:,.2f}'.format(r.target) }}</td>
+              <td class="text-end">{{ '{:,.2f}'.format(r.outstanding) }}</td>
+              <td class="text-end fw-semibold">{{ '{:,.2f}'.format(r.amount) }}</td>
+              <td>{% if r.amount > 0 %}<span class="badge bg-success">{{ r.status }}</span>{% else %}<span class="badge bg-secondary">{{ r.status }}</span>{% endif %}</td>
+            </tr>
+          {% else %}<tr><td colspan="8" class="text-center text-muted">No members with active savings and share-capital accounts were found.</td></tr>{% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <form method="post" action="{{ url_for('admin.execute_share_capital_allocation') }}" onsubmit="return confirm('Run Share Capital allocation for all eligible members using their entire available savings balances? A new batch will be created.');">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button class="btn btn-primary" type="submit" {% if totals.eligible == 0 %}disabled{% endif %}>Run allocation now</button>
+        <small class="text-muted ms-2">You may run this repeatedly. Members already at target will be skipped.</small>
+      </form>
+    </div>
+  </div>
+
+  <div class="card shadow-sm"><div class="card-header fw-semibold">Recent batches</div><div class="table-responsive"><table class="table table-sm table-hover mb-0"><thead><tr><th>Batch</th><th>Period</th><th>Trigger</th><th>Status</th><th>Members</th><th class="text-end">Total</th><th>Target</th><th>Executed by</th><th></th></tr></thead><tbody>
+  {% for b in batches %}<tr><td>{{ b.batch_ref }}</td><td>{{ b.period }}</td><td>{{ b.trigger_type }}</td><td>{{ b.status }}</td><td>{{ b.member_count or 0 }}</td><td class="text-end">KSh {{ '{:,.2f}'.format(b.total_amount or 0) }}</td><td>KSh {{ '{:,.2f}'.format(b.target_amount or 0) }}</td><td>{{ b.executed_by }}</td><td><a class="btn btn-sm btn-outline-primary" href="{{ url_for('admin.share_capital_batch_detail', batch_id=b.id) }}">View</a></td></tr>{% else %}<tr><td colspan="9" class="text-center text-muted">No batches posted yet.</td></tr>{% endfor %}
+  </tbody></table></div></div>
+</div>
+{% endblock %}

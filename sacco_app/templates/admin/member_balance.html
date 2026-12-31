@@ -1,92 +1,811 @@
+```html
 {% extends "base.html" %}
 
 {% block content %}
 
-<div class="container mt-3">
+<div class="container-fluid mt-3">
 
-  <!-- 🔥 HEADER + BACK BUTTON -->
-  <div class="d-flex justify-content-between mb-3">
-    <h4>Member Balance</h4>
+    <!-- ====================================================== -->
+    <!-- HEADER -->
+    <!-- ====================================================== -->
 
-    <a href="{{ url_for('admin.monthly_balances') }}" class="btn btn-secondary">
-      ← Back
-    </a>
-  </div>
+    <div class="d-flex justify-content-between align-items-center mb-3">
 
-  <!-- 👤 MEMBER DETAILS -->
-  <div class="mb-3">
-    <strong>Member No:</strong> {{ member.member_no }} <br>
-    <strong>Name:</strong> {{ member.name }}
-  </div>
+        <div>
+            <h4 class="mb-1">Member Balance</h4>
 
-  <!-- 📊 TABLE -->
-  <table class="table table-bordered table-sm table-hover">
-    <thead class="table-light">
-      <tr>
-        <th>Year</th>
-        <th>Month</th>
-        <th>Opening (Savings)</th>
-        <th>Opening (Loan)</th>
-        <th>Deposits</th>
-        <th>Loan Paid</th>
-        <th>Interest Paid</th>
-        <th>Closing (Savings)</th>
-        <th>Closing (Loan)</th>
-      </tr>
-    </thead>
+            <div class="text-muted">
+                Member No:
+                <strong>{{ member.member_no }}</strong>
+                &nbsp; | &nbsp;
+                {{ member.name }}
+            </div>
+        </div>
 
-    <tbody>
-      {% if balances %}
-        {% for row in balances %}
-        <tr>
-          <td>{{ row.year }}</td>
-          <td>{{ row.month }}</td>
-          <td>{{ "{:,.2f}".format(row.opening_balance_savings or 0) }}</td>
-          <td>{{ "{:,.2f}".format(row.opening_balance_loan or 0) }}</td>
-          <td>{{ "{:,.2f}".format(row.deposits or 0) }}</td>
-          <td>{{ "{:,.2f}".format(row.loan_paid or 0) }}</td>
-          <td>{{ "{:,.2f}".format(row.interest_paid or 0) }}</td>
-          <td>{{ "{:,.2f}".format(row.closing_balance_savings or 0) }}</td>
-          <td>{{ "{:,.2f}".format(row.closing_balance_loan or 0) }}</td>
-        </tr>
-        {% endfor %}
-      {% else %}
-        <tr>
-          <td colspan="9" class="text-center text-muted">
-            No records found
-          </td>
-        </tr>
-      {% endif %}
-    </tbody>
-  </table>
+        <div class="d-flex gap-2">
 
-  <!-- 📄 PAGINATION INFO -->
-  {% if pagination %}
-  <p class="text-muted">
-    Showing {{ pagination.items|length }} of {{ pagination.total }} records
-  </p>
-  {% endif %}
-
-  <!-- 📄 PAGINATION -->
-  {% if pagination %}
-  <nav>
-    <ul class="pagination">
-
-      {% for p in pagination.iter_pages() %}
-        {% if p %}
-          <li class="page-item {% if p == pagination.page %}active{% endif %}">
-            <a class="page-link"
-               href="{{ url_for('admin.member_balance', member_no=member.member_no, page=p) }}">
-              {{ p }}
+            <a href="{{ url_for('admin.loan_balances') }}"
+               class="btn btn-warning">
+                ← Loan Balances
             </a>
-          </li>
-        {% endif %}
-      {% endfor %}
 
-    </ul>
-  </nav>
-  {% endif %}
+            <a href="{{ url_for('admin.monthly_balances') }}"
+               class="btn btn-secondary">
+                Monthly Balances
+            </a>
+
+        </div>
+
+    </div>
+
+
+    <!-- ====================================================== -->
+    <!-- TABLE -->
+    <!-- ====================================================== -->
+
+    <div class="card">
+
+        <div class="card-header">
+
+            <strong>
+                Monthly Balance History
+            </strong>
+
+        </div>
+
+        <div class="card-body p-0">
+
+            <div class="table-responsive">
+
+                <table class="table table-bordered table-sm table-hover mb-0">
+
+                    <thead class="table-light">
+
+                        <tr>
+
+                            <th>Year</th>
+                            <th>Month</th>
+
+                            <!-- SAVINGS -->
+
+                            <th class="text-end">
+                                Opening Savings
+                            </th>
+
+                            <th class="text-end">
+                                Deposits
+                            </th>
+
+                            <th class="text-end">
+                                Withdrawals
+                            </th>
+
+                            <th class="text-end">
+                                Closing Savings
+                            </th>
+
+                            <!-- LOAN -->
+
+                            <th class="text-end">
+                                Opening Loan
+                            </th>
+
+                            <th class="text-end">
+                                Disbursed
+                            </th>
+
+                            <th class="text-end">
+                                Principal Paid
+                            </th>
+
+                            <th class="text-end">
+                                Principal Arrears
+                            </th>
+
+                            <th class="text-end">
+                                Closing Loan
+                            </th>
+
+                            <!-- INTEREST -->
+
+                            <th class="text-end">
+                                Interest Accrued
+                            </th>
+
+                            <th class="text-end">
+                                Interest Due
+                            </th>
+
+                            <th class="text-end">
+                                Interest Paid
+                            </th>
+
+                            <th class="text-end">
+                                Interest Balance
+                            </th>
+
+                            <!-- TOTAL ARREARS -->
+
+                            <th class="text-end">
+                                Total Arrears
+                            </th>
+
+                        </tr>
+
+                    </thead>
+
+
+                    <tbody>
+
+                        {% if balances %}
+
+                            {% for row in balances %}
+
+                            <tr>
+
+                                <!-- ==================================================
+                                     YEAR
+                                =================================================== -->
+
+                                <td>
+                                    {{ row.year }}
+                                </td>
+
+
+                                <!-- ==================================================
+                                     MONTH
+                                =================================================== -->
+
+                                <td>
+                                    {{ row.month }}
+                                </td>
+
+
+                                <!-- ==================================================
+                                     OPENING SAVINGS
+                                =================================================== -->
+
+                                <td class="text-end">
+
+                                    {{
+                                        "{:,.2f}".format(
+                                            row.opening_balance_savings or 0
+                                        )
+                                    }}
+
+                                </td>
+
+
+                                <!-- ==================================================
+                                     DEPOSITS
+                                =================================================== -->
+
+                                <td class="text-end">
+
+                                    {{
+                                        "{:,.2f}".format(
+                                            row.deposits or 0
+                                        )
+                                    }}
+
+                                </td>
+
+
+                                <!-- ==================================================
+                                     WITHDRAWALS
+                                =================================================== -->
+
+                                <td class="text-end">
+
+                                    {{
+                                        "{:,.2f}".format(
+                                            row.withdrawals or 0
+                                        )
+                                    }}
+
+                                </td>
+
+
+                                <!-- ==================================================
+                                     CLOSING SAVINGS
+                                =================================================== -->
+
+                                <td class="text-end">
+
+                                    <strong>
+
+                                        {{
+                                            "{:,.2f}".format(
+                                                row.closing_balance_savings or 0
+                                            )
+                                        }}
+
+                                    </strong>
+
+                                </td>
+
+
+                                <!-- ==================================================
+                                     OPENING LOAN
+                                =================================================== -->
+
+                                <td class="text-end">
+
+                                    {{
+                                        "{:,.2f}".format(
+                                            row.opening_balance_loan or 0
+                                        )
+                                    }}
+
+                                </td>
+
+
+                                <!-- ==================================================
+                                     LOAN DISBURSED
+                                =================================================== -->
+
+                                <td class="text-end">
+
+                                    {{
+                                        "{:,.2f}".format(
+                                            row.loan_disbursed or 0
+                                        )
+                                    }}
+
+                                </td>
+
+
+                                <!-- ==================================================
+                                     PRINCIPAL PAID
+                                =================================================== -->
+
+                                <td class="text-end">
+
+                                    {{
+                                        "{:,.2f}".format(
+                                            row.loan_paid or 0
+                                        )
+                                    }}
+
+                                </td>
+
+
+                                <!-- ==================================================
+                                     PRINCIPAL ARREARS
+                                =================================================== -->
+
+                                <td class="text-end">
+
+                                    {% set principal_arrears =
+                                        row.principal_arrears or 0 %}
+
+                                    <strong>
+
+                                        {{
+                                            "{:,.2f}".format(
+                                                principal_arrears
+                                            )
+                                        }}
+
+                                    </strong>
+
+                                </td>
+
+
+                                <!-- ==================================================
+                                     CLOSING LOAN
+                                =================================================== -->
+
+                                <td class="text-end">
+
+                                    <strong>
+
+                                        {{
+                                            "{:,.2f}".format(
+                                                row.closing_balance_loan or 0
+                                            )
+                                        }}
+
+                                    </strong>
+
+                                </td>
+
+
+                                <!-- ==================================================
+                                     INTEREST ACCRUED
+                                =================================================== -->
+
+                                <td class="text-end">
+
+                                    {{
+                                        "{:,.2f}".format(
+                                            row.interest_accrued or 0
+                                        )
+                                    }}
+
+                                </td>
+
+
+                                <!-- ==================================================
+                                     INTEREST DUE
+                                =================================================== -->
+
+                                <td class="text-end">
+
+                                    {% set interest_due =
+                                        row.interest_due or 0 %}
+
+                                    {{
+                                        "{:,.2f}".format(
+                                            interest_due
+                                        )
+                                    }}
+
+                                </td>
+
+
+                                <!-- ==================================================
+                                     INTEREST PAID
+                                =================================================== -->
+
+                                <td class="text-end">
+
+                                    {% set interest_paid =
+                                        row.interest_paid or 0 %}
+
+                                    {{
+                                        "{:,.2f}".format(
+                                            interest_paid
+                                        )
+                                    }}
+
+                                </td>
+
+
+                                <!-- ==================================================
+                                     INTEREST BALANCE
+                                     = INTEREST DUE - INTEREST PAID
+                                =================================================== -->
+
+                                <td class="text-end">
+
+                                    {% set interest_balance =
+                                        interest_due - interest_paid %}
+
+                                    {% if interest_balance < 0 %}
+                                        {% set interest_balance = 0 %}
+                                    {% endif %}
+
+                                    <strong>
+
+                                        {{
+                                            "{:,.2f}".format(
+                                                interest_balance
+                                            )
+                                        }}
+
+                                    </strong>
+
+                                </td>
+
+
+                                <!-- ==================================================
+                                     TOTAL ARREARS
+                                     = PRINCIPAL ARREARS
+                                     + INTEREST BALANCE
+                                =================================================== -->
+
+                                <td class="text-end">
+
+                                    {% set total_arrears =
+                                        principal_arrears
+                                        + interest_balance %}
+
+                                    <strong>
+
+                                        {{
+                                            "{:,.2f}".format(
+                                                total_arrears
+                                            )
+                                        }}
+
+                                    </strong>
+
+                                </td>
+
+                            </tr>
+
+                            {% endfor %}
+
+                        {% else %}
+
+                            <tr>
+
+                                <td colspan="16"
+                                    class="text-center text-muted py-4">
+
+                                    No monthly balance records found.
+
+                                </td>
+
+                            </tr>
+
+                        {% endif %}
+
+                    </tbody>
+
+
+                    <!-- ====================================================== -->
+                    <!-- TOTALS -->
+                    <!-- ====================================================== -->
+
+                    {% if balances %}
+
+                    <tfoot class="table-secondary">
+
+                        {% set ns = namespace(
+                            deposits=0,
+                            withdrawals=0,
+                            loan_paid=0,
+                            principal_arrears=0,
+                            interest_accrued=0,
+                            interest_due=0,
+                            interest_paid=0,
+                            interest_balance=0,
+                            total_arrears=0
+                        ) %}
+
+
+                        <!-- ==================================================
+                             CALCULATE TOTALS
+                        =================================================== -->
+
+                        {% for row in balances %}
+
+                            {% set ns.deposits =
+                                ns.deposits
+                                + (row.deposits or 0) %}
+
+
+                            {% set ns.withdrawals =
+                                ns.withdrawals
+                                + (row.withdrawals or 0) %}
+
+
+                            {% set ns.loan_paid =
+                                ns.loan_paid
+                                + (row.loan_paid or 0) %}
+
+
+                            {% set ns.principal_arrears =
+                                ns.principal_arrears
+                                + (row.principal_arrears or 0) %}
+
+
+                            {% set ns.interest_accrued =
+                                ns.interest_accrued
+                                + (row.interest_accrued or 0) %}
+
+
+                            {% set ns.interest_due =
+                                ns.interest_due
+                                + (row.interest_due or 0) %}
+
+
+                            {% set ns.interest_paid =
+                                ns.interest_paid
+                                + (row.interest_paid or 0) %}
+
+
+                            <!-- INTEREST BALANCE -->
+
+                            {% set row_interest_due =
+                                row.interest_due or 0 %}
+
+                            {% set row_interest_paid =
+                                row.interest_paid or 0 %}
+
+                            {% set row_interest_balance =
+                                row_interest_due
+                                - row_interest_paid %}
+
+                            {% if row_interest_balance < 0 %}
+                                {% set row_interest_balance = 0 %}
+                            {% endif %}
+
+
+                            {% set ns.interest_balance =
+                                ns.interest_balance
+                                + row_interest_balance %}
+
+
+                            <!-- TOTAL ARREARS -->
+
+                            {% set row_principal_arrears =
+                                row.principal_arrears or 0 %}
+
+                            {% set row_total_arrears =
+                                row_principal_arrears
+                                + row_interest_balance %}
+
+
+                            {% set ns.total_arrears =
+                                ns.total_arrears
+                                + row_total_arrears %}
+
+                        {% endfor %}
+
+
+                        <!-- ==================================================
+                             TOTAL ROW
+                        =================================================== -->
+
+                        <tr>
+
+                            <td colspan="3">
+
+                                <strong>
+                                    TOTAL
+                                </strong>
+
+                            </td>
+
+
+                            <!-- DEPOSITS -->
+
+                            <td class="text-end">
+
+                                <strong>
+
+                                    {{
+                                        "{:,.2f}".format(
+                                            ns.deposits
+                                        )
+                                    }}
+
+                                </strong>
+
+                            </td>
+
+
+                            <!-- WITHDRAWALS -->
+
+                            <td class="text-end">
+
+                                <strong>
+
+                                    {{
+                                        "{:,.2f}".format(
+                                            ns.withdrawals
+                                        )
+                                    }}
+
+                                </strong>
+
+                            </td>
+
+
+                            <!-- CLOSING SAVINGS -->
+
+                            <td></td>
+
+
+                            <!-- OPENING LOAN -->
+
+                            <td></td>
+
+
+                            <!-- DISBURSED -->
+
+                            <td></td>
+
+
+                            <!-- PRINCIPAL PAID -->
+
+                            <td class="text-end">
+
+                                <strong>
+
+                                    {{
+                                        "{:,.2f}".format(
+                                            ns.loan_paid
+                                        )
+                                    }}
+
+                                </strong>
+
+                            </td>
+
+
+                            <!-- PRINCIPAL ARREARS -->
+
+                            <td class="text-end">
+
+                                <strong>
+
+                                    {{
+                                        "{:,.2f}".format(
+                                            ns.principal_arrears
+                                        )
+                                    }}
+
+                                </strong>
+
+                            </td>
+
+
+                            <!-- CLOSING LOAN -->
+
+                            <td></td>
+
+
+                            <!-- INTEREST ACCRUED -->
+
+                            <td class="text-end">
+
+                                <strong>
+
+                                    {{
+                                        "{:,.2f}".format(
+                                            ns.interest_accrued
+                                        )
+                                    }}
+
+                                </strong>
+
+                            </td>
+
+
+                            <!-- INTEREST DUE -->
+
+                            <td class="text-end">
+
+                                <strong>
+
+                                    {{
+                                        "{:,.2f}".format(
+                                            ns.interest_due
+                                        )
+                                    }}
+
+                                </strong>
+
+                            </td>
+
+
+                            <!-- INTEREST PAID -->
+
+                            <td class="text-end">
+
+                                <strong>
+
+                                    {{
+                                        "{:,.2f}".format(
+                                            ns.interest_paid
+                                        )
+                                    }}
+
+                                </strong>
+
+                            </td>
+
+
+                            <!-- INTEREST BALANCE -->
+
+                            <td class="text-end">
+
+                                <strong>
+
+                                    {{
+                                        "{:,.2f}".format(
+                                            ns.interest_balance
+                                        )
+                                    }}
+
+                                </strong>
+
+                            </td>
+
+
+                            <!-- TOTAL ARREARS -->
+
+                            <td class="text-end">
+
+                                <strong>
+
+                                    {{
+                                        "{:,.2f}".format(
+                                            ns.total_arrears
+                                        )
+                                    }}
+
+                                </strong>
+
+                            </td>
+
+                        </tr>
+
+                    </tfoot>
+
+                    {% endif %}
+
+                </table>
+
+            </div>
+
+        </div>
+
+    </div>
+
+
+    <!-- ====================================================== -->
+    <!-- PAGINATION -->
+    <!-- ====================================================== -->
+
+    {% if pagination %}
+
+        <div class="d-flex justify-content-between align-items-center mt-3">
+
+            <div class="text-muted">
+
+                Showing
+                {{ pagination.items|length }}
+                of
+                {{ pagination.total }}
+                records
+
+            </div>
+
+
+            <nav>
+
+                <ul class="pagination mb-0">
+
+                    {% for p in pagination.iter_pages() %}
+
+                        {% if p %}
+
+                            <li class="page-item
+                                {% if p == pagination.page %}
+                                    active
+                                {% endif %}">
+
+                                <a class="page-link"
+                                   href="{{ url_for(
+                                       'admin.member_balance',
+                                       member_no=member.member_no,
+                                       page=p
+                                   ) }}">
+
+                                    {{ p }}
+
+                                </a>
+
+                            </li>
+
+                        {% else %}
+
+                            <li class="page-item disabled">
+
+                                <span class="page-link">
+                                    …
+                                </span>
+
+                            </li>
+
+                        {% endif %}
+
+                    {% endfor %}
+
+                </ul>
+
+            </nav>
+
+        </div>
+
+    {% endif %}
 
 </div>
 
 {% endblock %}
+```

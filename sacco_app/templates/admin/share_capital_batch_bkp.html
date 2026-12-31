@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="container-fluid">
+  <div class="d-flex justify-content-between align-items-center mb-3"><div><h3>Share Capital Batch</h3><div class="text-muted">{{ batch.batch_ref }} · {{ batch.period }}</div></div><a class="btn btn-outline-secondary" href="{{ url_for('admin.share_capital_dashboard') }}">Back</a></div>
+  <div class="row g-3 mb-3">
+    <div class="col-md-3"><div class="card card-body"><small class="text-muted">Status</small><strong>{{ batch.status }}</strong></div></div>
+    <div class="col-md-3"><div class="card card-body"><small class="text-muted">Members posted</small><strong>{{ batch.member_count }}</strong></div></div>
+    <div class="col-md-3"><div class="card card-body"><small class="text-muted">Members skipped</small><strong>{{ batch.skipped_count }}</strong></div></div>
+    <div class="col-md-3"><div class="card card-body"><small class="text-muted">Total transferred</small><strong>KSh {{ '{:,.2f}'.format(batch.total_amount) }}</strong></div></div>
+  </div>
+  <div class="card"><div class="card-header">Member allocations</div><div class="table-responsive"><table class="table table-striped table-sm mb-0"><thead><tr><th>Member</th><th>Savings account</th><th>Share account</th><th class="text-end">Amount</th><th class="text-end">Savings before</th><th class="text-end">Savings after</th><th class="text-end">Share before</th><th class="text-end">Share after</th></tr></thead><tbody>
+  {% for a in allocations %}<tr><td>{{ a.member_no }}</td><td>{{ a.savings_account_no }}</td><td>{{ a.share_account_no }}</td><td class="text-end">{{ '{:,.2f}'.format(a.amount) }}</td><td class="text-end">{{ '{:,.2f}'.format(a.savings_before) }}</td><td class="text-end">{{ '{:,.2f}'.format(a.savings_after) }}</td><td class="text-end">{{ '{:,.2f}'.format(a.share_before) }}</td><td class="text-end">{{ '{:,.2f}'.format(a.share_after) }}</td></tr>{% else %}<tr><td colspan="8" class="text-center text-muted">No allocation records.</td></tr>{% endfor %}
+  </tbody></table></div></div>
+</div>
+{% endblock %}

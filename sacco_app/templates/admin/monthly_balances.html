@@ -2,211 +2,650 @@
 
 {% block content %}
 
-<div class="container mt-3">
+<div class="container-fluid mt-3">
 
-  <h4 class="mb-3">Monthly Balances</h4>
+    <!-- =========================================================
+         HEADER
+    ========================================================== -->
+    <div class="d-flex justify-content-between align-items-center mb-3">
 
-  <!-- 🔥 TOP ACTION BAR -->
-  <div class="d-flex justify-content-between mb-3">
+        <div>
+            <h4 class="mb-1">Monthly Balances</h4>
 
-    <!-- 🔍 Filter -->
-    <form method="GET" action="{{ url_for('admin.monthly_balances') }}" class="d-flex gap-2">
+            {% if year and month %}
+                <div class="text-muted">
+                    {{ month_names[month] }} {{ year }}
+                </div>
+            {% endif %}
+        </div>
 
-      <select name="month" class="form-control">
-        <option value="">Month</option>
-        {% for m in range(1,13) %}
-        <option value="{{ m }}" {% if m == month %}selected{% endif %}>
-          {{ m }}
-        </option>
-        {% endfor %}
-      </select>
+        <div class="d-flex gap-2">
+            <a href="{{ url_for('admin.loan_balances') }}"
+               class="btn btn-warning">
+                ← Loan Balances
+            </a>
+            <!-- Run Month End -->
+            <button
+                type="button"
+                class="btn btn-danger"
+                data-bs-toggle="modal"
+                data-bs-target="#monthEndModal">
+                Run Month-End
+            </button>
 
-      <select name="year" class="form-control">
-        <option value="">Year</option>
-        {% for y in range(2025,2031) %}
-        <option value="{{ y }}" {% if y == year %}selected{% endif %}>
-          {{ y }}
-        </option>
-        {% endfor %}
-      </select>
+            {% if year and month %}
+            <a
+                href="{{ url_for(
+                    'admin.export_monthly_balances',
+                    year=year,
+                    month=month
+                ) }}"
+                class="btn btn-success">
+                Export Excel
+            </a>
+            {% endif %}
 
-      <button class="btn btn-primary">Filter</button>
-
-    </form>
-
-    <!-- 🔥 ACTION BUTTONS -->
-    <div class="d-flex gap-2">
-
-      <!-- Run Month-End -->
-      <button class="btn btn-danger"
-              data-bs-toggle="modal"
-              data-bs-target="#monthEndModal">
-          Run Month-End
-      </button>
-
-      <!-- Export -->
-      {% if year and month %}
-      <a href="{{ url_for('admin.export_monthly_balances', year=year, month=month) }}"
-         class="btn btn-success">
-         Export Excel
-      </a>
-      {% endif %}
+        </div>
 
     </div>
 
-  </div>
 
-  <table class="table table-bordered table-sm table-hover">
-  <thead class="table-light">
-    <tr>
-      <th>Member No</th>
-      <th>Opening (Savings)</th>
-      <th>Opening (Loan)</th>
-      <th>Deposits</th>
-      <th>Loan Paid</th>
-      <th>Interest Paid</th>
-      <th>Closing (Savings)</th>
-      <th>Closing (Loan)</th>
-    </tr>
-  </thead>
+    <!-- =========================================================
+         FILTER
+    ========================================================== -->
+    <div class="card mb-3">
 
-  <tbody>
+        <div class="card-body">
+
+            <form
+                method="GET"
+                action="{{ url_for('admin.monthly_balances') }}"
+                class="row g-2 align-items-end">
+
+                <div class="col-md-3">
+
+                    <label class="form-label">
+                        Month
+                    </label>
+
+                    <select
+                        name="month"
+                        class="form-select">
+
+                        <option value="">
+                            Select Month
+                        </option>
+
+                        {% for m in range(1, 13) %}
+
+                        <option
+                            value="{{ m }}"
+                            {% if month == m %}selected{% endif %}>
+
+                            {{ month_names[m] }}
+
+                        </option>
+
+                        {% endfor %}
+
+                    </select>
+
+                </div>
+
+
+                <div class="col-md-3">
+
+                    <label class="form-label">
+                        Year
+                    </label>
+
+                    <select
+                        name="year"
+                        class="form-select">
+
+                        <option value="">
+                            Select Year
+                        </option>
+
+                        {% for y in range(2025, 2031) %}
+
+                        <option
+                            value="{{ y }}"
+                            {% if year == y %}selected{% endif %}>
+
+                            {{ y }}
+
+                        </option>
+
+                        {% endfor %}
+
+                    </select>
+
+                </div>
+
+
+                <div class="col-md-2">
+
+                    <button
+                        type="submit"
+                        class="btn btn-primary w-100">
+
+                        Filter
+
+                    </button>
+
+                </div>
+
+
+                <div class="col-md-2">
+
+                    <a
+                        href="{{ url_for('admin.monthly_balances') }}"
+                        class="btn btn-secondary w-100">
+
+                        Latest
+
+                    </a>
+
+                </div>
+
+            </form>
+
+        </div>
+
+    </div>
+
+
+    <!-- =========================================================
+         SUMMARY
+    ========================================================== -->
+
+    {% if balances %}
 
     {% set ns = namespace(
         total_deposits=0,
         total_loan_paid=0,
-        total_interest=0,
+        total_interest_paid=0,
         total_closing_savings=0,
         total_closing_loan=0
     ) %}
 
-    {% if balances %}
-      {% for row in balances %}
-      <tr style="cursor:pointer"
-          onclick="window.location='{{ url_for('admin.member_balance', member_no=row.member.member_no) }}'">
 
-        <td><strong>{{ row.member.member_no }}</strong></td>
+    <!-- =========================================================
+         BALANCE TABLE
+    ========================================================== -->
 
-        <td>{{ row.opening_balance_savings }}</td>
-        <td>{{ row.opening_balance_loan }}</td>
+    <div class="card">
 
-        <td>
-          {{ row.deposits }}
-          {% set ns.total_deposits = ns.total_deposits + (row.deposits or 0) %}
-        </td>
+        <div class="card-body p-0">
 
-        <td>
-          {{ row.loan_paid }}
-          {% set ns.total_loan_paid = ns.total_loan_paid + (row.loan_paid or 0) %}
-        </td>
+            <div class="table-responsive">
 
-        <td>
-          {{ row.interest_paid }}
-          {% set ns.total_interest = ns.total_interest + (row.interest_paid or 0) %}
-        </td>
+                <table
+                    class="table table-bordered table-sm table-hover mb-0">
 
-        <td>
-          {{ row.closing_balance_savings }}
-          {% set ns.total_closing_savings = ns.total_closing_savings + (row.closing_balance_savings or 0) %}
-        </td>
+                    <thead class="table-light">
 
-        <td>
-          {{ row.closing_balance_loan }}
-          {% set ns.total_closing_loan = ns.total_closing_loan + (row.closing_balance_loan or 0) %}
-        </td>
+                        <tr>
 
-      </tr>
-      {% endfor %}
+                            <th>Member No</th>
 
-      <!-- 🔥 TOTAL ROW -->
-      <tr class="table-secondary">
-        <td colspan="3"><strong>Totals</strong></td>
-        <td><strong>{{ ns.total_deposits }}</strong></td>
-        <td><strong>{{ ns.total_loan_paid }}</strong></td>
-        <td><strong>{{ ns.total_interest }}</strong></td>
-        <td><strong>{{ ns.total_closing_savings }}</strong></td>
-        <td><strong>{{ ns.total_closing_loan }}</strong></td>
-      </tr>
+                            <th>Opening Savings</th>
 
-    {% else %}
-      <tr>
-        <td colspan="8" class="text-center text-muted">
-          No data available for selected period
-        </td>
-      </tr>
+                            <th>Opening Loan</th>
+
+                            <th>Deposits</th>
+
+                            <th>Loan Paid</th>
+
+                            <th>Interest Paid</th>
+
+                            <th>Closing Savings</th>
+
+                            <th>Closing Loan</th>
+
+                        </tr>
+
+                    </thead>
+
+
+                    <tbody>
+
+                        {% for row in balances %}
+
+                        {% set ns.total_deposits =
+                            ns.total_deposits + (row.deposits or 0) %}
+
+                        {% set ns.total_loan_paid =
+                            ns.total_loan_paid + (row.loan_paid or 0) %}
+
+                        {% set ns.total_interest_paid =
+                            ns.total_interest_paid + (row.interest_paid or 0) %}
+
+                        {% set ns.total_closing_savings =
+                            ns.total_closing_savings +
+                            (row.closing_balance_savings or 0) %}
+
+                        {% set ns.total_closing_loan =
+                            ns.total_closing_loan +
+                            (row.closing_balance_loan or 0) %}
+
+
+                        <tr
+                            style="cursor:pointer"
+                            onclick="window.location='{{ url_for(
+                                'admin.member_balance',
+                                member_no=row.member.member_no
+                            ) }}'">
+
+                            <td>
+                                <strong>
+                                    {{ row.member.member_no }}
+                                </strong>
+                            </td>
+
+
+                            <td class="text-end">
+                                {{ "{:,.2f}".format(
+                                    row.opening_balance_savings or 0
+                                ) }}
+                            </td>
+
+
+                            <td class="text-end">
+                                {{ "{:,.2f}".format(
+                                    row.opening_balance_loan or 0
+                                ) }}
+                            </td>
+
+
+                            <td class="text-end">
+                                {{ "{:,.2f}".format(
+                                    row.deposits or 0
+                                ) }}
+                            </td>
+
+
+                            <td class="text-end">
+                                {{ "{:,.2f}".format(
+                                    row.loan_paid or 0
+                                ) }}
+                            </td>
+
+
+                            <td class="text-end">
+                                {{ "{:,.2f}".format(
+                                    row.interest_paid or 0
+                                ) }}
+                            </td>
+
+
+                            <td class="text-end">
+                                {{ "{:,.2f}".format(
+                                    row.closing_balance_savings or 0
+                                ) }}
+                            </td>
+
+
+                            <td class="text-end">
+                                {{ "{:,.2f}".format(
+                                    row.closing_balance_loan or 0
+                                ) }}
+                            </td>
+
+                        </tr>
+
+                        {% endfor %}
+
+
+                        <!-- =================================================
+                             TOTALS
+                        ================================================== -->
+
+                        <tr class="table-secondary">
+
+                            <td>
+                                <strong>
+                                    TOTALS
+                                </strong>
+                            </td>
+
+                            <td></td>
+
+                            <td></td>
+
+                            <td class="text-end">
+                                <strong>
+                                    {{ "{:,.2f}".format(
+                                        ns.total_deposits
+                                    ) }}
+                                </strong>
+                            </td>
+
+                            <td class="text-end">
+                                <strong>
+                                    {{ "{:,.2f}".format(
+                                        ns.total_loan_paid
+                                    ) }}
+                                </strong>
+                            </td>
+
+                            <td class="text-end">
+                                <strong>
+                                    {{ "{:,.2f}".format(
+                                        ns.total_interest_paid
+                                    ) }}
+                                </strong>
+                            </td>
+
+                            <td class="text-end">
+                                <strong>
+                                    {{ "{:,.2f}".format(
+                                        ns.total_closing_savings
+                                    ) }}
+                                </strong>
+                            </td>
+
+                            <td class="text-end">
+                                <strong>
+                                    {{ "{:,.2f}".format(
+                                        ns.total_closing_loan
+                                    ) }}
+                                </strong>
+                            </td>
+
+                        </tr>
+
+                    </tbody>
+
+                </table>
+
+            </div>
+
+        </div>
+
+    </div>
+
+
+    <!-- =========================================================
+         PAGINATION
+    ========================================================== -->
+
+    {% if pagination and pagination.pages > 1 %}
+
+    <div class="d-flex justify-content-between align-items-center mt-3">
+
+        <div class="text-muted">
+
+            Showing
+            {{ ((pagination.page - 1) * pagination.per_page) + 1 }}
+            -
+            {{
+                ((pagination.page - 1) * pagination.per_page)
+                + pagination.items|length
+            }}
+
+            of {{ pagination.total }}
+
+        </div>
+
+
+        <nav>
+
+            <ul class="pagination mb-0">
+
+                {% if pagination.has_prev %}
+
+                <li class="page-item">
+
+                    <a
+                        class="page-link"
+                        href="{{ url_for(
+                            'admin.monthly_balances',
+                            page=pagination.prev_num,
+                            year=year,
+                            month=month
+                        ) }}">
+
+                        Previous
+
+                    </a>
+
+                </li>
+
+                {% endif %}
+
+
+                {% for p in pagination.iter_pages(
+                    left_edge=1,
+                    right_edge=1,
+                    left_current=2,
+                    right_current=2
+                ) %}
+
+                    {% if p %}
+
+                    <li
+                        class="page-item
+                        {% if p == pagination.page %}active{% endif %}">
+
+                        <a
+                            class="page-link"
+                            href="{{ url_for(
+                                'admin.monthly_balances',
+                                page=p,
+                                year=year,
+                                month=month
+                            ) }}">
+
+                            {{ p }}
+
+                        </a>
+
+                    </li>
+
+                    {% else %}
+
+                    <li class="page-item disabled">
+
+                        <span class="page-link">
+                            …
+                        </span>
+
+                    </li>
+
+                    {% endif %}
+
+                {% endfor %}
+
+
+                {% if pagination.has_next %}
+
+                <li class="page-item">
+
+                    <a
+                        class="page-link"
+                        href="{{ url_for(
+                            'admin.monthly_balances',
+                            page=pagination.next_num,
+                            year=year,
+                            month=month
+                        ) }}">
+
+                        Next
+
+                    </a>
+
+                </li>
+
+                {% endif %}
+
+            </ul>
+
+        </nav>
+
+    </div>
+
     {% endif %}
 
-  </tbody>
-</table>
 
-  <!-- 📄 PAGINATION -->
-  {% if pagination %}
-  <nav>
-    <ul class="pagination">
+    {% else %}
 
-      {% for p in pagination.iter_pages() %}
-        {% if p %}
-          <li class="page-item {% if p == pagination.page %}active{% endif %}">
-            <a class="page-link"
-               href="{{ url_for('admin.monthly_balances', page=p, year=year, month=month) }}">
-               {{ p }}
-            </a>
-          </li>
-        {% endif %}
-      {% endfor %}
+    <!-- =========================================================
+         NO DATA
+    ========================================================== -->
 
-    </ul>
-  </nav>
-  {% endif %}
+    <div class="alert alert-info">
+
+        No monthly balance records found for the selected period.
+
+    </div>
+
+    {% endif %}
 
 </div>
 
 
-<!-- 🔥 MONTH-END MODAL -->
-<div class="modal fade" id="monthEndModal">
-  <div class="modal-dialog">
-    <div class="modal-content">
+<!-- =============================================================
+     MONTH-END MODAL
+============================================================== -->
 
-      <form method="POST" action="{{ url_for('admin.run_month_end') }}">
+<div
+    class="modal fade"
+    id="monthEndModal"
+    tabindex="-1"
+    aria-hidden="true">
 
-        <div class="modal-header">
-          <h5>Run Month-End</h5>
-          <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+    <div class="modal-dialog">
+
+        <div class="modal-content">
+
+            <form
+                method="POST"
+                action="{{ url_for('admin.run_month_end') }}">
+
+                <div class="modal-header">
+
+                    <h5 class="modal-title">
+                        Run Month-End
+                    </h5>
+
+                    <button
+                        type="button"
+                        class="btn-close"
+                        data-bs-dismiss="modal">
+                    </button>
+
+                </div>
+
+
+                <div class="modal-body">
+
+                    <div class="mb-3">
+
+                        <label class="form-label">
+                            Month
+                        </label>
+
+                        <select
+                            name="month"
+                            class="form-select"
+                            required>
+
+                            {% for m in range(1, 13) %}
+
+                            <option
+                                value="{{ m }}"
+                                {% if month == m %}selected{% endif %}>
+
+                                {{ month_names[m] }}
+
+                            </option>
+
+                            {% endfor %}
+
+                        </select>
+
+                    </div>
+
+
+                    <div class="mb-3">
+
+                        <label class="form-label">
+                            Year
+                        </label>
+
+                        <select
+                            name="year"
+                            class="form-select"
+                            required>
+
+                            {% for y in range(2025, 2031) %}
+
+                            <option
+                                value="{{ y }}"
+                                {% if year == y %}selected{% endif %}>
+
+                                {{ y }}
+
+                            </option>
+
+                            {% endfor %}
+
+                        </select>
+
+                    </div>
+
+
+                    <div class="form-check">
+
+                        <input
+                            class="form-check-input"
+                            type="checkbox"
+                            name="export_excel"
+                            value="1"
+                            id="exportExcel">
+
+                        <label
+                            class="form-check-label"
+                            for="exportExcel">
+
+                            Export to Excel after processing
+
+                        </label>
+
+                    </div>
+
+                </div>
+
+
+                <div class="modal-footer">
+
+                    <button
+                        type="button"
+                        class="btn btn-secondary"
+                        data-bs-dismiss="modal">
+
+                        Cancel
+
+                    </button>
+
+                    <button
+                        type="submit"
+                        class="btn btn-danger">
+
+                        Run Month-End
+
+                    </button>
+
+                </div>
+
+            </form>
+
         </div>
-
-        <div class="modal-body">
-
-          <label>Month</label>
-          <select name="month" class="form-control mb-2" required>
-            {% for m in range(1,13) %}
-            <option value="{{ m }}">{{ m }}</option>
-            {% endfor %}
-          </select>
-
-          <label>Year</label>
-          <select name="year" class="form-control mb-2" required>
-            {% for y in range(2024,2031) %}
-            <option value="{{ y }}">{{ y }}</option>
-            {% endfor %}
-          </select>
-
-          <div class="form-check mt-2">
-            <input type="checkbox" name="export_excel" value="1">
-            <label>Export to Excel after run</label>
-          </div>
-
-        </div>
-
-        <div class="modal-footer">
-          <button class="btn btn-danger">
-            Run Month-End
-          </button>
-        </div>
-
-      </form>
 
     </div>
-  </div>
+
 </div>
 
 {% endblock %}

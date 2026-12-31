@@ -32,7 +32,7 @@
     <!-- 👤 Member Info -->
     {% if member %}
     <div class="alert alert-light border">
-        <strong>Member:</strong> {{ member.full_name }} <br>
+        <strong>Member:</strong> {{ member.name }} <br>
         <strong>Member No:</strong> {{ member.member_no }}
     </div>
     {% endif %}
@@ -60,7 +60,7 @@
                             data-bs-toggle="modal"
                             data-bs-target="#loanAdjustmentModal"
                             data-loan="{{ loan.loan_no }}"
-                            data-member="{{ member.full_name }}"
+                            data-member="{{ member.name }}"
                             data-balance="{{ loan.balance }}">
                         Adjust
                     </button>
