@@ -1,5 +1,5 @@
 from sacco_app.utils.audit import log_activity
-from flask import Blueprint, render_template, redirect, url_for, flash, request,jsonify,send_file
+from flask import Blueprint, render_template, redirect, url_for, flash, request,jsonify,send_file, current_app
 from flask_login import login_required,current_user
 from datetime import datetime, timedelta
 from sacco_app.extensions import db,csrf
@@ -29,6 +29,7 @@ from sacco_app.utils.loan_email_utils import send_loan_schedule_email
 from sacco_app.utils.async_tasks import run_async
 from sacco_app.utils.receipt_tasks import send_receipt_background
 from sacco_app.utils.sms import send_sms
+from sacco_app.models.sms import SMSBatch, SMSHistory
 
 
 
@@ -225,17 +226,45 @@ def generate_member_no():
     next_no = last_no + 1
     return f"M{next_no:04d}"
 # Add New Member
-@admin_bp.route('/members/add', methods=['GET','POST'], endpoint='add_member')
+# ==========================================================
+# NEW MEMBER WELCOME SMS
+# ==========================================================
+
+WELCOME_MEMBER_SMS = """Dear {NAME}, Welcome to PCEA Chairete SACCO. Your Member No is {MEMBER_NO}.
+Deposit via Paybill 400222, Account: 412673#{MEMBER_NO}
+Thank you."""
+@admin_bp.route(
+    '/members/add',
+    methods=['GET', 'POST'],
+    endpoint='add_member'
+)
 @login_required
 def add_member_view():
     if not role_required_admin():
-        flash("You are not authorized!", "danger")
-        return redirect(url_for('admin.dashboard'))
+        flash(
+            "You are not authorized!",
+            "danger"
+        )
+        return redirect(
+            url_for('admin.dashboard')
+        )
 
     form = AddMemberForm()
+
     if form.validate_on_submit():
+
+        # =====================================================
+        # GENERATE MEMBER NUMBER
+        # =====================================================
+
+        member_no = generate_member_no()
+
+        # =====================================================
+        # CREATE MEMBER
+        # =====================================================
+
         new_member = Member(
-            member_no=generate_member_no(),
+            member_no=member_no,
             name=form.name.data,
             email=form.email.data,
             phone=form.phone.data,
@@ -245,47 +274,228 @@ def add_member_view():
             gender=form.gender.data,
             created_by=current_user.id
         )
+
         db.session.add(new_member)
-        db.session.commit()
-        flash(f"Member {new_member.member_no} added successfully!", "success")
-        return redirect(url_for('admin.list_members'))
 
-    return render_template('admin/add_member.html', form=form)
-''''
-# List Members
-@admin_bp.route('/members/list', endpoint='list_members')
-@login_required
-def list_members_view():
-    if not role_required_admin():
-        flash("You are not authorized!", "danger")
-        return redirect(url_for('admin.dashboard'))
+        # =====================================================
+        # SAVE MEMBER
+        # =====================================================
 
-    members = Member.query.all()
-    return render_template('admin/list_members.html', members=members)
- '''
+        try:
+
+            db.session.commit()
+
+        except Exception as e:
+
+            db.session.rollback()
+
+            flash(
+                f"Unable to register member: {str(e)}",
+                "danger"
+            )
+
+            return render_template(
+                "admin/add_member.html",
+                form=form
+            )
+
+        # =====================================================
+        # SEND WELCOME SMS
+        # =====================================================
+
+        sms_sent = False
+
+        if new_member.phone:
+
+            welcome_message = WELCOME_MEMBER_SMS.replace(
+                "{MEMBER_NO}",
+                new_member.member_no
+            )
+
+            welcome_message = welcome_message.replace(
+                "{NAME}",
+                new_member.name or ""
+            )
+
+            try:
+
+                result = send_sms(
+                    new_member.phone,
+                    welcome_message
+                )
+
+                sms_sent = result.get("success", False)
+
+                # =================================================
+                # CREATE SMS HISTORY
+                # =================================================
+
+                batch_no = (
+                    "WELCOME-"
+                    + datetime.utcnow().strftime(
+                        "%Y%m%d%H%M%S"
+                    )
+                    + "-"
+                    + uuid.uuid4().hex[:6].upper()
+                )
+
+                batch = SMSBatch(
+                    batch_no=batch_no,
+                    sms_type="WELCOME",
+                    total_recipients=1,
+                    sent_count=1 if sms_sent else 0,
+                    failed_count=0 if sms_sent else 1,
+                    status=(
+                        "COMPLETED"
+                        if sms_sent
+                        else "COMPLETED_WITH_ERRORS"
+                    ),
+                    created_by=str(
+                        getattr(
+                            current_user,
+                            "username",
+                            current_user.id
+                        )
+                    ),
+                    completed_at=datetime.utcnow()
+                )
+
+                db.session.add(batch)
+
+                db.session.flush()
+
+                history = SMSHistory(
+                    batch_id=batch.id,
+                    member_no=new_member.member_no,
+                    phone=new_member.phone,
+                    message=welcome_message,
+                    sms_type="WELCOME",
+                    status="SENT" if sms_sent else "FAILED",
+                    provider_response=result.get(
+                        "response"
+                    ),
+                    sent_at=(
+                        datetime.utcnow()
+                        if sms_sent
+                        else None
+                    )
+                )
+
+                db.session.add(history)
+
+                db.session.commit()
+
+            except Exception as e:
+
+                # SMS failure should NOT affect
+                # the already-created member.
+
+                db.session.rollback()
+
+                sms_sent = False
+
+                current_app.logger.exception(
+                    "Welcome SMS failed for member %s",
+                    new_member.member_no
+                )
+
+        # =====================================================
+        # USER MESSAGE
+        # =====================================================
+
+        if sms_sent:
+
+            flash(
+                f"Member {new_member.member_no} "
+                f"added successfully and welcome SMS sent.",
+                "success"
+            )
+
+        elif not new_member.phone:
+
+            flash(
+                f"Member {new_member.member_no} "
+                f"added successfully, but no phone number "
+                f"was provided.",
+                "warning"
+            )
+
+        else:
+
+            flash(
+                f"Member {new_member.member_no} "
+                f"added successfully, but the welcome SMS "
+                f"could not be sent.",
+                "warning"
+            )
+
+        return redirect(
+            url_for('admin.list_members')
+        )
+
+    return render_template(
+        "admin/add_member.html",
+        form=form
+    )
 # List Members 
 @admin_bp.route('/members/list')
 @login_required
 def list_members():
+
     if current_user.role != 'admin':
         flash('Access denied', 'danger')
         return redirect(url_for('admin.dashboard'))
 
-    page = request.args.get('page', 1, type=int)
-    members = Member.query.with_entities(
-        Member.id,
-        Member.member_no,
-        Member.name,
-        Member.phone,
-        Member.congregation
-    ).paginate(page=page, per_page=10)
+    # --------------------------------------------------
+    # Pagination
+    # --------------------------------------------------
 
-    # If AJAX request, return only the table fragment as HTML
-    if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
-        return render_template('admin/_member_table.html', members=members)
+    page = request.args.get(
+        'page',
+        1,
+        type=int
+    )
 
-    # Otherwise render full page (with container and pagination)
-    return render_template('admin/list_members.html', members=members)
+    members = (
+        Member.query
+        .with_entities(
+            Member.id,
+            Member.member_no,
+            Member.name,
+            Member.phone,
+            Member.congregation
+        )
+        .order_by(
+            Member.id.desc()
+        )
+        .paginate(
+            page=page,
+            per_page=10,
+            error_out=False
+        )
+    )
+
+    # --------------------------------------------------
+    # AJAX request
+    # --------------------------------------------------
+
+    if request.headers.get(
+        'X-Requested-With'
+    ) == 'XMLHttpRequest':
+
+        return render_template(
+            'admin/_member_table.html',
+            members=members
+        )
+
+    # --------------------------------------------------
+    # Normal page
+    # --------------------------------------------------
+
+    return render_template(
+        'admin/list_members.html',
+        members=members
+    )
     
 @admin_bp.route('/members/account/open', methods=['GET', 'POST'])
 @login_required
@@ -359,17 +569,17 @@ def post_savings_transaction():
         # 1️⃣ Member’s savings account
         member_savings_acc = SaccoAccount.query.filter_by(
             member_no=member_no, account_type='SAVINGS'
-        ).first()
+        ).with_for_update().first()
         if not member_savings_acc:
             flash("Member does not have a savings account.", "danger")
             return redirect(url_for('admin.post_transaction'))
 
         # 2️⃣ Cash control account (M000GL_CASH)
-        cash_acc = SaccoAccount.query.filter_by(account_number='M000GL_CASH').first()
+        cash_acc = SaccoAccount.query.filter_by(account_number='M000GL_CASH').with_for_update().first()
         account_no_cash_acc=cash_acc.account_number,
 
         # 3️⃣ Savings control account (M000GL_SAVINGS)
-        savings_ctrl_acc = SaccoAccount.query.filter_by(account_number='M000GL_SAVINGS').first()
+        savings_ctrl_acc = SaccoAccount.query.filter_by(account_number='M000GL_SAVINGS').with_for_update().first()
 
         if not (cash_acc and savings_ctrl_acc):
             flash("Cash or savings control account missing.", "danger")
@@ -444,6 +654,7 @@ def post_savings_transaction():
         for t in transactions:
             db.session.add(t)
         db.session.commit()
+
         flash(f"✅ KES {amount:,.2f} successfully posted to {member_no}", "success")
 
         # -------------------------------------------------
@@ -1439,24 +1650,55 @@ def loan_prepayment():
     return render_template('admin/loan_prepayment.html', form=form)
 #dashboard data
 
-# ===========================================
+
+# ============================================================
 # UPLOAD LOAN REPAYMENTS FROM EXCEL
-# ===========================================
+# ============================================================
+
 @admin_bp.route('/upload_bank_postings', methods=['GET', 'POST'])
 @login_required
 def upload_bank_postings():
+
     """
-    FINAL SACCO LOGIC:
-    - No Cash account
-    - Evaluate only overdue schedules (due_date < today)
-    - Pay INTEREST → PRINCIPAL → remainder to SAVINGS
-    - Post entries:
-        DR MEMBER_INTEREST    CR M000GL_LN_INT
-        DR MEMBER_LOAN        CR M000GL_LOAN
-        DR MEMBER_SAVINGS     CR M000GL_SAVINGS
-    - Update sacco_accounts.balance every leg
-    - Update Transaction.running_balance every leg
+    POSTING ENGINE
+
+    SOURCE OF ARREARS:
+        MemberMonthlyBalance
+
+    PAYMENT PRIORITY:
+
+        1. Interest Arrears
+        2. Principal Arrears
+        3. Remaining Amount -> Savings
+
+    IMPORTANT:
+
+        Monthly balance is the source of truth for arrears.
+
+        Interest arrears:
+            MAX(interest_due - interest_paid, 0)
+
+        Principal arrears:
+            MemberMonthlyBalance.principal_arrears
+
+    Loan schedules are still updated after payment so that
+    schedule/payment history remains consistent.
+
+    GL POSTINGS:
+
+        Interest:
+            DR MEMBER_INTEREST
+            CR M000GL_LN_INT
+
+        Principal:
+            DR MEMBER_LOAN
+            CR M000GL_LOAN
+
+        Savings remainder:
+            DR MEMBER_SAVINGS
+            CR M000GL_SAVINGS
     """
+
     from sacco_app.forms import UploadMemberSavingsForm
     from decimal import Decimal, InvalidOperation
     from datetime import datetime, date
@@ -1465,11 +1707,40 @@ def upload_bank_postings():
 
     form = UploadMemberSavingsForm()
 
-    # --- Helpers -------------------------------------------------------------
+    # ============================================================
+    # HELPERS
+    # ============================================================
+
+    def money(value):
+        """
+        Safely convert a value to Decimal.
+        """
+        if value is None:
+            return Decimal("0.00")
+
+        try:
+            if pd.isna(value):
+                return Decimal("0.00")
+        except Exception:
+            pass
+
+        try:
+           return Decimal(str(value)).quantize(
+                Decimal("0.01")
+            )
+        except (InvalidOperation, ValueError, TypeError):
+            return Decimal("0.00")
+
 
     def ensure_savings(member_no):
-        acc = SaccoAccount.query.filter_by(member_no=member_no, account_type="SAVINGS").first()
+
+        acc = SaccoAccount.query.filter_by(
+            member_no=member_no,
+            account_type="SAVINGS"
+        ).first()
+
         if not acc:
+
             acc = SaccoAccount(
                 member_no=member_no,
                 account_number=f"{member_no}_SAVINGS",
@@ -1481,14 +1752,26 @@ def upload_bank_postings():
                 updated_at=datetime.utcnow(),
                 created_by=current_user.username
             )
+
             db.session.add(acc)
             db.session.flush()
+
         return acc
 
+
     def ensure_loan_ledgers(member_no):
-        """Create LOAN and INTEREST member ledgers only if an active loan exists."""
-        loan_acc = SaccoAccount.query.filter_by(member_no=member_no, account_type="LOAN").first()
+
+        # --------------------------------------------------------
+        # MEMBER LOAN ACCOUNT
+        # --------------------------------------------------------
+
+        loan_acc = SaccoAccount.query.filter_by(
+            member_no=member_no,
+            account_type="LOAN"
+        ).first()
+
         if not loan_acc:
+
             loan_acc = SaccoAccount(
                 member_no=member_no,
                 account_number=f"{member_no}_LOAN",
@@ -1500,11 +1783,22 @@ def upload_bank_postings():
                 updated_at=datetime.utcnow(),
                 created_by=current_user.username
             )
+
             db.session.add(loan_acc)
             db.session.flush()
 
-        int_acc = SaccoAccount.query.filter_by(member_no=member_no, account_type="INTEREST").first()
+
+        # --------------------------------------------------------
+        # MEMBER INTEREST ACCOUNT
+        # --------------------------------------------------------
+
+        int_acc = SaccoAccount.query.filter_by(
+            member_no=member_no,
+            account_type="INTEREST"
+        ).first()
+
         if not int_acc:
+
             int_acc = SaccoAccount(
                 member_no=member_no,
                 account_number=f"{member_no}_INTEREST",
@@ -1516,390 +1810,861 @@ def upload_bank_postings():
                 updated_at=datetime.utcnow(),
                 created_by=current_user.username
             )
+
             db.session.add(int_acc)
             db.session.flush()
 
         return loan_acc, int_acc
 
-    # --- Main processing -----------------------------------------------------
+
+    # ============================================================
+    # FORM PROCESSING
+    # ============================================================
 
     if form.validate_on_submit():
+
         file = form.file.data
+
         try:
             df = pd.read_excel(file)
-        except:
+
+        except Exception:
             flash("Invalid Excel file.", "danger")
-            return redirect(url_for('admin.upload_bank_postings'))
+            return redirect(
+                url_for('admin.upload_bank_postings')
+            )
 
-        required = {"member_no", "credit_amount", "narration", "bank_txn_date"}
+
+        # --------------------------------------------------------
+        # REQUIRED COLUMNS
+        # --------------------------------------------------------
+
+        required = {
+            "member_no",
+            "credit_amount",
+            "narration",
+            "bank_txn_date"
+        }
+
         if not required.issubset(df.columns):
-            flash("Missing required columns.", "danger")
-            return redirect(url_for('admin.upload_bank_postings'))
 
-        # GLs (confirmed)
-        gl_savings = SaccoAccount.query.filter_by(account_number="M000GL_SAVINGS").first()
-        gl_loan = SaccoAccount.query.filter_by(account_number="M000GL_LOAN").first()
-        gl_interest = SaccoAccount.query.filter_by(account_number="M000GL_LN_INT").first()
+            flash(
+                "Missing required columns.",
+                "danger"
+            )
+
+            return redirect(
+                url_for('admin.upload_bank_postings')
+            )
+
+
+        # ========================================================
+        # GL ACCOUNTS
+        # ========================================================
+
+        gl_savings = SaccoAccount.query.filter_by(
+            account_number="M000GL_SAVINGS"
+        ).first()
+
+        gl_loan = SaccoAccount.query.filter_by(
+            account_number="M000GL_LOAN"
+        ).first()
+
+        gl_interest = SaccoAccount.query.filter_by(
+            account_number="M000GL_LN_INT"
+        ).first()
+
+
+        if not gl_savings:
+            flash(
+                "M000GL_SAVINGS account not found.",
+                "danger"
+            )
+            return redirect(
+                url_for('admin.upload_bank_postings')
+            )
+
+
+        if not gl_loan:
+            flash(
+                "M000GL_LOAN account not found.",
+                "danger"
+            )
+            return redirect(
+                url_for('admin.upload_bank_postings')
+            )
+
+
+        if not gl_interest:
+            flash(
+                "M000GL_LN_INT account not found.",
+                "danger"
+            )
+            return redirect(
+                url_for('admin.upload_bank_postings')
+            )
+
 
         success = 0
         failed = []
 
+
+        # ========================================================
+        # PROCESS EACH BANK ROW
+        # ========================================================
+
         for idx, row in df.iterrows():
+
             try:
-                # Get row values
-                member_no = str(row["member_no"]).strip()
-                narration = str(row["narration"] or "")
-                try:
-                    amount = Decimal(row["credit_amount"] or 0)
-                except:
-                    raise Exception("Invalid amount")
 
-                if pd.isna(row["bank_txn_date"]):
-                    txn_date = datetime.utcnow()
-                else:
-                    txn_date = pd.to_datetime(row["bank_txn_date"]).to_pydatetime()
+                # =================================================
+                # BASIC DATA
+                # =================================================
 
-                member = Member.query.filter_by(member_no=member_no).first()
-                if not member:
-                    raise Exception("Member not found")
+                member_no = str(
+                    row["member_no"]
+                ).strip()
 
-                remaining = amount
-                txn_ref = f"UP{uuid.uuid4().hex[:10].upper()}"
 
-                # Ensure savings ledger exists
-                m_savings = ensure_savings(member_no)
+                narration = str(
+                    row["narration"] or ""
+                )
 
-                # Check for active loan
-                loan = Loan.query.filter_by(member_no=member_no, status="Active").first()
 
-                # ----------------------------------------------------------------------
-                # CASE 1: MEMBER HAS NO ACTIVE LOAN → full amount goes to savings
-                # ----------------------------------------------------------------------
-                if not loan:
-                    with db.session.no_autoflush:
-                        # Debit member savings
-                        m_savings.balance += remaining
-                        db.session.add(m_savings)
+                amount = money(
+                    row["credit_amount"]
+                )
 
-                        db.session.add(Transaction(
-                            txn_no=f"TXN{uuid.uuid4().hex[:12].upper()}",
-                            member_no=member_no,
-                            account_no=m_savings.account_number,
-                            gl_account="SAVINGS",
-                            tran_type="LIABILITY",
-                            debit_amount=Decimal("0"),
-                            credit_amount=remaining,
-                            running_balance=m_savings.balance,
-                            reference=txn_ref,
-                            narration=f"{narration}",
-                            bank_txn_date=txn_date,
-                            posted_by=current_user.username
-                        ))
 
-                        # Credit savings control
-                        gl_savings.balance += remaining
-                        db.session.add(gl_savings)
+                if amount <= 0:
 
-                        db.session.add(Transaction(
-                            txn_no=f"TXN{uuid.uuid4().hex[:12].upper()}",
-                            member_no="M000GL",
-                            account_no=gl_savings.account_number,
-                            gl_account="SAVINGS_CONTROL",
-                            tran_type="LIABILITY",
-                            debit_amount=Decimal("0"),
-                            credit_amount=remaining,
-                            running_balance=gl_savings.balance,
-                            reference=txn_ref,
-                            narration=f"Savings control- {narration}",
-                            bank_txn_date=txn_date,
-                            posted_by=current_user.username
-                        ))
-
-                    db.session.commit()
-                    success += 1
-                    continue
-
-                # ----------------------------------------------------------------------
-                # CASE 2: MEMBER HAS ACTIVE LOAN → PAY DUE INTEREST, THEN PRINCIPAL
-                # ----------------------------------------------------------------------
-
-                # Ensure loan & interest ledgers exist
-                m_loan, m_interest = ensure_loan_ledgers(member_no)
-                outstanding_loan_balance = Decimal(m_loan.balance or 0)               
-
-                # Fetch only overdue schedules
-                schedules = LoanSchedule.query.filter(
-                    LoanSchedule.loan_no == loan.loan_no,
-                    LoanSchedule.status.in_(["DUE", "PARTIAL"]),
-                    LoanSchedule.due_date < date.today()
-                ).order_by(LoanSchedule.due_date.asc()).all()
-
-                # If no dues → full amount to savings
-                if not schedules:
-                    with db.session.no_autoflush:
-                        m_savings.balance += remaining
-                        db.session.add(m_savings)
-
-                        db.session.add(Transaction(
-                            txn_no=f"TXN{uuid.uuid4().hex[:12].upper()}",
-                            member_no=member_no,
-                            account_no=m_savings.account_number,
-                            gl_account="SAVINGS",
-                            tran_type="LIABILITY",
-                            debit_amount=Decimal("0"),
-                            credit_amount=remaining,
-                            running_balance=m_savings.balance,
-                            reference=txn_ref,
-                            narration=f"{narration}",
-                            bank_txn_date=txn_date,
-                            posted_by=current_user.username
-                        ))
-
-                        gl_savings.balance += remaining
-                        db.session.add(gl_savings)
-
-                        db.session.add(Transaction(
-                            txn_no=f"TXN{uuid.uuid4().hex[:12].upper()}",
-                            member_no="M000GL",
-                            account_no=gl_savings.account_number,
-                            gl_account="SAVINGS_CONTROL",
-                            tran_type="LIABILITY",
-                            debit_amount=Decimal("0"),
-                            credit_amount=remaining,
-                            running_balance=gl_savings.balance,
-                            reference=txn_ref,
-                            narration=f"Savings control credit",
-                            bank_txn_date=txn_date,
-                            posted_by=current_user.username
-                        ))
-
-                    db.session.commit()
-                    success += 1
-                    continue
-
-                # ==========================================================
-                # GET ACTUAL OUTSTANDING LOAN BALANCE
-                # ==========================================================
-
-                outstanding_loan_balance = Decimal(m_loan.balance or 0)
-
-                # ==========================================================
-                # 1. PAY ALL OVERDUE INTEREST FIRST
-                # ==========================================================
-
-                for sched in schedules:
-
-                    if remaining <= 0:
-                        break
-
-                    int_due = (
-                        Decimal(sched.interest_due or 0)
-                        - Decimal(sched.interest_paid or 0)
+                    raise Exception(
+                        "Credit amount must be greater than zero."
                     )
 
-                    if int_due <= 0:
-                        continue
 
-                    pay = min(remaining, int_due)
+                # =================================================
+                # TRANSACTION DATE
+                # =================================================
 
-                    sched.interest_paid += pay
-                    remaining -= pay
+                if pd.isna(row["bank_txn_date"]):
+
+                    txn_date = datetime.utcnow()
+
+                else:
+
+                    txn_date = pd.to_datetime(
+                        row["bank_txn_date"]
+                    ).to_pydatetime()
+
+
+                posting_year = txn_date.year
+                posting_month = txn_date.month
+
+
+                # =================================================
+                # MEMBER
+                # =================================================
+
+                member = Member.query.filter_by(
+                    member_no=member_no
+                ).first()
+
+                if not member:
+
+                    raise Exception(
+                        f"Member {member_no} not found."
+                    )
+
+
+                # =================================================
+                # TRANSACTION REFERENCE
+                # =================================================
+
+                txn_ref = (
+                    f"UP{uuid.uuid4().hex[:10].upper()}"
+                )
+
+
+                remaining = amount
+
+
+                # =================================================
+                # SAVINGS LEDGER
+                # =================================================
+
+                m_savings = ensure_savings(
+                    member_no
+                )
+
+
+                # =================================================
+                # ACTIVE LOAN
+                # =================================================
+
+                loan = Loan.query.filter_by(
+                    member_no=member_no,
+                    status="Active"
+                ).first()
+
+
+                # =================================================
+                # CASE 1
+                # NO ACTIVE LOAN
+                #
+                # FULL PAYMENT -> SAVINGS
+                # =================================================
+
+                if not loan:
 
                     with db.session.no_autoflush:
 
-                        # DR MEMBER INTEREST
-                        m_interest.balance -= pay
+                        # -----------------------------------------
+                        # DR MEMBER SAVINGS
+                        # -----------------------------------------
 
-                        db.session.add(Transaction(
-                            txn_no=f"TXN{uuid.uuid4().hex[:12].upper()}",
+                        m_savings.balance += remaining
+
+                        m_savings.updated_at = datetime.utcnow()
+
+                        db.session.add(m_savings)
+
+
+                        db.session.add(
+                            Transaction(
+                                txn_no=(
+                                    f"TXN"
+                                    f"{uuid.uuid4().hex[:12].upper()}"
+                                ),
+                                member_no=member_no,
+                                account_no=m_savings.account_number,
+                                gl_account="SAVINGS",
+                                tran_type="LIABILITY",
+                                debit_amount=Decimal("0.00"),
+                                credit_amount=remaining,
+                                running_balance=m_savings.balance,
+                                reference=txn_ref,
+                                narration=narration,
+                                bank_txn_date=txn_date,
+                                posted_by=current_user.username
+                            )
+                        )
+
+
+                        # -----------------------------------------
+                        # CR SAVINGS CONTROL
+                        # -----------------------------------------
+
+                        gl_savings.balance += remaining
+
+                        gl_savings.updated_at = datetime.utcnow()
+
+                        db.session.add(gl_savings)
+
+
+                        db.session.add(
+                            Transaction(
+                                txn_no=(
+                                    f"TXN"
+                                    f"{uuid.uuid4().hex[:12].upper()}"
+                                ),
+                                member_no="M000GL",
+                                account_no=gl_savings.account_number,
+                                gl_account="SAVINGS_CONTROL",
+                                tran_type="LIABILITY",
+                                debit_amount=Decimal("0.00"),
+                                credit_amount=remaining,
+                                running_balance=gl_savings.balance,
+                                reference=txn_ref,
+                                narration=(
+                                    f"Savings control - {narration}"
+                                ),
+                                bank_txn_date=txn_date,
+                                posted_by=current_user.username
+                            )
+                        )
+
+
+                    db.session.commit()
+
+                    success += 1
+
+                    continue
+
+
+                # =================================================
+                # CASE 2
+                # ACTIVE LOAN
+                # =================================================
+
+                m_loan, m_interest = ensure_loan_ledgers(
+                    member_no
+                )
+
+
+                # =================================================
+                # CURRENT MEMBER MONTHLY BALANCE
+                #
+                # THIS IS NOW THE SOURCE OF TRUTH FOR ARREARS
+                # =================================================
+
+                monthly_balance = (
+                    MemberMonthlyBalance.query
+                    .filter_by(
+                        member_no=member_no,
+                        year=posting_year,
+                        month=posting_month
+                    )
+                    .first()
+                )
+
+
+                if not monthly_balance:
+
+                    raise Exception(
+                        f"No monthly balance found for "
+                        f"{member_no} for "
+                        f"{posting_year}-{posting_month:02d}. "
+                        f"Run the monthly balance procedure first."
+                    )
+
+
+                # =================================================
+                # GET ARREARS FROM MONTHLY BALANCE
+                # =================================================
+
+                # -------------------------------------------------
+                # PRINCIPAL ARREARS
+                # -------------------------------------------------
+
+                principal_arrears = money(
+                    getattr(
+                        monthly_balance,
+                        "principal_arrears",
+                        0
+                    )
+                )
+
+
+                # Never allow negative principal arrears
+
+                if principal_arrears < 0:
+
+                    principal_arrears = Decimal("0.00")
+
+
+                # -------------------------------------------------
+                # INTEREST ARREARS
+                #
+                # Interest arrears =
+                #     Interest Due - Interest Paid
+                #
+                # Never allow negative interest arrears.
+                # -------------------------------------------------
+
+                interest_due = money(
+                    monthly_balance.interest_due
+                )
+
+                interest_paid = money(
+                    monthly_balance.interest_paid
+                )
+
+
+                interest_arrears = (
+                    interest_due
+                    - interest_paid
+                )
+
+
+                if interest_arrears < 0:
+
+                    interest_arrears = Decimal("0.00")
+
+
+                # =================================================
+                # ACTUAL LOAN LEDGER BALANCE
+                # =================================================
+
+                outstanding_loan_balance = money(
+                    m_loan.balance
+                )
+
+
+                if outstanding_loan_balance < 0:
+
+                    outstanding_loan_balance = Decimal("0.00")
+
+
+                # =================================================
+                # GET OVERDUE SCHEDULES
+                #
+                # SCHEDULES ARE NO LONGER USED TO CALCULATE
+                # THE ARREARS AMOUNT.
+                #
+                # They are only used to record the payment.
+                # =================================================
+
+                schedules = (
+                    LoanSchedule.query
+                    .filter(
+                        LoanSchedule.loan_no == loan.loan_no,
+                        LoanSchedule.status.in_(
+                            ["DUE", "PARTIAL"]
+                        ),
+                        LoanSchedule.due_date < txn_date.date()
+                    )
+                    .order_by(
+                        LoanSchedule.due_date.asc()
+                    )
+                    .all()
+                )
+
+
+                # =================================================
+                # 1. PAY INTEREST ARREARS
+                # =================================================
+
+                interest_payment = min(
+                    remaining,
+                    interest_arrears
+                )
+
+
+                if interest_payment > 0:
+
+                    remaining -= interest_payment
+
+
+                    # ---------------------------------------------
+                    # MEMBER INTEREST LEDGER
+                    # DR MEMBER INTEREST
+                    # ---------------------------------------------
+
+                    m_interest.balance -= (
+                        interest_payment
+                    )
+
+                    m_interest.updated_at = datetime.utcnow()
+
+                    db.session.add(m_interest)
+
+
+                    db.session.add(
+                        Transaction(
+                            txn_no=(
+                                f"TXN"
+                                f"{uuid.uuid4().hex[:12].upper()}"
+                            ),
                             member_no=member_no,
                             account_no=m_interest.account_number,
                             gl_account="MEMBER_INTEREST",
                             tran_type="ASSET",
-                            debit_amount=pay,
-                            credit_amount=Decimal("0"),
+                            debit_amount=interest_payment,
+                            credit_amount=Decimal("0.00"),
                             running_balance=m_interest.balance,
                             reference=txn_ref,
-                            narration=f"Interest paid - {narration}",
+                            narration=(
+                                f"Interest arrears paid - "
+                                f"{narration}"
+                            ),
                             bank_txn_date=txn_date,
                             posted_by=current_user.username
-                        ))
+                        )
+                    )
 
-                        # CR INTEREST CONTROL
-                        gl_interest.balance += pay
 
-                        db.session.add(Transaction(
-                            txn_no=f"TXN{uuid.uuid4().hex[:12].upper()}",
+                    # ---------------------------------------------
+                    # INTEREST CONTROL
+                    # CR M000GL_LN_INT
+                    # ---------------------------------------------
+
+                    gl_interest.balance += (
+                        interest_payment
+                    )
+
+                    gl_interest.updated_at = datetime.utcnow()
+
+                    db.session.add(gl_interest)
+
+
+                    db.session.add(
+                        Transaction(
+                            txn_no=(
+                                f"TXN"
+                                f"{uuid.uuid4().hex[:12].upper()}"
+                            ),
                             member_no="M000GL",
                             account_no=gl_interest.account_number,
                             gl_account="LOAN_INTEREST_CONTROL",
                             tran_type="INCOME",
-                            debit_amount=Decimal("0"),
-                            credit_amount=pay,
+                            debit_amount=Decimal("0.00"),
+                            credit_amount=interest_payment,
                             running_balance=gl_interest.balance,
                             reference=txn_ref,
-                            narration="Interest control credit",
+                            narration=(
+                                "Interest control credit"
+                            ),
                             bank_txn_date=txn_date,
                             posted_by=current_user.username
-                        ))
-
-                # ==========================================================
-                # 2. PAY ALL OVERDUE PRINCIPAL SECOND
-                # ==========================================================
-
-                for sched in schedules:
-
-                    if remaining <= 0:
-                        break
-
-                    if outstanding_loan_balance <= 0:
-                        break
-
-                    principal_due = (
-                        Decimal(sched.principal_due or 0)
-                        - Decimal(sched.principal_paid or 0)
+                        )
                     )
 
-                    if principal_due <= 0:
-                        continue
 
-                    # Never pay more than actual loan balance
-                    principal_due = min(
-                        principal_due,
-                        outstanding_loan_balance
+                    # ---------------------------------------------
+                    # APPLY INTEREST PAYMENT TO SCHEDULES
+                    #
+                    # The amount comes from monthly balance.
+                    # Schedules only receive the payment.
+                    # ---------------------------------------------
+
+                    schedule_interest_remaining = (
+                        interest_payment
                     )
 
-                    pay = min(
-                        remaining,
-                        principal_due
+
+                    for sched in schedules:
+
+                        if schedule_interest_remaining <= 0:
+                            break
+
+
+                        schedule_interest_due = (
+                            money(sched.interest_due)
+                            - money(sched.interest_paid)
+                        )
+
+
+                        if schedule_interest_due <= 0:
+                            continue
+
+
+                        pay = min(
+                            schedule_interest_remaining,
+                            schedule_interest_due
+                        )
+
+
+                        sched.interest_paid = (
+                            money(sched.interest_paid)
+                            + pay
+                        )
+
+
+                        schedule_interest_remaining -= pay
+
+
+                        db.session.add(sched)
+
+
+                # =================================================
+                # 2. PAY PRINCIPAL ARREARS
+                # =================================================
+
+                principal_payment = min(
+                    remaining,
+                    principal_arrears,
+                    outstanding_loan_balance
+                )
+
+
+                if principal_payment > 0:
+
+                    remaining -= principal_payment
+
+
+                    outstanding_loan_balance -= (
+                        principal_payment
                     )
 
-                    sched.principal_paid += pay
 
-                    remaining -= pay
+                    # ---------------------------------------------
+                    # MEMBER LOAN
+                    # DR MEMBER LOAN
+                    # ---------------------------------------------
 
-                    outstanding_loan_balance -= pay
+                    m_loan.balance -= (
+                        principal_payment
+                    )
 
-                    with db.session.no_autoflush:
+                    m_loan.updated_at = datetime.utcnow()
 
-                        # DR MEMBER LOAN
-                        m_loan.balance -= pay
+                    db.session.add(m_loan)
 
-                        db.session.add(Transaction(
-                            txn_no=f"TXN{uuid.uuid4().hex[:12].upper()}",
+
+                    db.session.add(
+                        Transaction(
+                            txn_no=(
+                                f"TXN"
+                                f"{uuid.uuid4().hex[:12].upper()}"
+                            ),
                             member_no=member_no,
                             account_no=m_loan.account_number,
                             gl_account="MEMBER_LOAN",
                             tran_type="ASSET",
-                            debit_amount=pay,
-                            credit_amount=Decimal("0"),
+                            debit_amount=principal_payment,
+                            credit_amount=Decimal("0.00"),
                             running_balance=m_loan.balance,
                             reference=txn_ref,
-                            narration=f"Principal paid - {narration}",
+                            narration=(
+                                f"Principal arrears paid - "
+                                f"{narration}"
+                            ),
                             bank_txn_date=txn_date,
                             posted_by=current_user.username
-                        ))
+                        )
+                    )
 
-                        # CR LOAN CONTROL
-                        gl_loan.balance -= pay
 
-                        db.session.add(Transaction(
-                            txn_no=f"TXN{uuid.uuid4().hex[:12].upper()}",
+                    # ---------------------------------------------
+                    # LOAN CONTROL
+                    # CR M000GL_LOAN
+                    # ---------------------------------------------
+
+                    gl_loan.balance -= (
+                        principal_payment
+                    )
+
+                    gl_loan.updated_at = datetime.utcnow()
+
+                    db.session.add(gl_loan)
+
+
+                    db.session.add(
+                        Transaction(
+                            txn_no=(
+                                f"TXN"
+                                f"{uuid.uuid4().hex[:12].upper()}"
+                            ),
                             member_no="M000GL",
                             account_no=gl_loan.account_number,
                             gl_account="LOAN_CONTROL",
                             tran_type="ASSET",
-                            debit_amount=Decimal("0"),
-                            credit_amount=pay,
+                            debit_amount=Decimal("0.00"),
+                            credit_amount=principal_payment,
                             running_balance=gl_loan.balance,
                             reference=txn_ref,
-                            narration="Loan control credit",
+                            narration=(
+                                "Loan control credit"
+                            ),
                             bank_txn_date=txn_date,
                             posted_by=current_user.username
-                        ))
+                        )
+                    )
 
-                # ==========================================================
-                # UPDATE SCHEDULE STATUS AFTER ALL PAYMENTS
-                # ==========================================================
+
+                    # ---------------------------------------------
+                    # APPLY PRINCIPAL PAYMENT TO SCHEDULES
+                    #
+                    # Again, the amount comes from the monthly
+                    # balance. Schedules only record the payment.
+                    # ---------------------------------------------
+
+                    schedule_principal_remaining = (
+                        principal_payment
+                    )
+
+
+                    for sched in schedules:
+
+                        if schedule_principal_remaining <= 0:
+                            break
+
+
+                        schedule_principal_due = (
+                            money(sched.principal_due)
+                            - money(sched.principal_paid)
+                        )
+
+
+                        if schedule_principal_due <= 0:
+                            continue
+
+
+                        pay = min(
+                            schedule_principal_remaining,
+                            schedule_principal_due
+                        )
+
+
+                        sched.principal_paid = (
+                            money(sched.principal_paid)
+                            + pay
+                        )
+
+
+                        schedule_principal_remaining -= pay
+
+
+                        db.session.add(sched)
+
+
+                # =================================================
+                # 3. UPDATE SCHEDULE STATUS
+                # =================================================
 
                 for sched in schedules:
 
-                    interest_balance = (
-                        Decimal(sched.interest_due or 0)
-                        - Decimal(sched.interest_paid or 0)
+                    schedule_interest_balance = (
+                        money(sched.interest_due)
+                        - money(sched.interest_paid)
                     )
 
-                    principal_balance = (
-                        Decimal(sched.principal_due or 0)
-                        - Decimal(sched.principal_paid or 0)
+
+                    schedule_principal_balance = (
+                        money(sched.principal_due)
+                        - money(sched.principal_paid)
                     )
 
-                    if interest_balance <= 0 and principal_balance <= 0:
+
+                    if schedule_interest_balance < 0:
+
+                        schedule_interest_balance = (
+                            Decimal("0.00")
+                        )
+
+
+                    if schedule_principal_balance < 0:
+
+                        schedule_principal_balance = (
+                            Decimal("0.00")
+                        )
+
+
+                    if (
+                        schedule_interest_balance <= 0
+                        and
+                        schedule_principal_balance <= 0
+                    ):
+
                         sched.status = "PAID"
+
                     else:
+
                         sched.status = "PARTIAL"
 
-                # ==========================================================
-                # UPDATE LOAN MASTER RECORD
-                # ==========================================================
 
-                loan.balance = outstanding_loan_balance
+                    db.session.add(sched)
+
+
+                # =================================================
+                # UPDATE LOAN MASTER
+                # =================================================
+
+                loan.balance = (
+                    outstanding_loan_balance
+                )
+
 
                 if loan.balance <= 0:
-                    loan.balance = Decimal("0")
+
+                    loan.balance = Decimal("0.00")
                     loan.status = "Cleared"
-                # ----------------------------------------------------------------------
-                # REMAINDER → SAVINGS
-                # ----------------------------------------------------------------------
+
+
+                db.session.add(loan)
+
+
+                # =================================================
+                # 4. REMAINDER -> SAVINGS
+                # =================================================
+
                 if remaining > 0:
+
                     with db.session.no_autoflush:
-                        # DR MEMBER_SAVINGS
+
+                        # -----------------------------------------
+                        # MEMBER SAVINGS
+                        # -----------------------------------------
+
                         m_savings.balance += remaining
+
+                        m_savings.updated_at = datetime.utcnow()
+
                         db.session.add(m_savings)
-                        db.session.add(Transaction(
-                            txn_no=f"TXN{uuid.uuid4().hex[:12].upper()}",
-                            member_no=member_no,
-                            account_no=m_savings.account_number,
-                            gl_account="SAVINGS",
-                            tran_type="LIABILITY",
-                            debit_amount=Decimal("0"),
-                            credit_amount=remaining,
-                            running_balance=m_savings.balance,
-                            reference=txn_ref,
-                            narration=f"Remainder to savings - {narration}",
-                            bank_txn_date=txn_date,
-                            posted_by=current_user.username
-                        ))
 
-                        # CR SAVINGS CONTROL
+
+                        db.session.add(
+                            Transaction(
+                                txn_no=(
+                                    f"TXN"
+                                    f"{uuid.uuid4().hex[:12].upper()}"
+                                ),
+                                member_no=member_no,
+                                account_no=m_savings.account_number,
+                                gl_account="SAVINGS",
+                                tran_type="LIABILITY",
+                                debit_amount=Decimal("0.00"),
+                                credit_amount=remaining,
+                                running_balance=m_savings.balance,
+                                reference=txn_ref,
+                                narration=(
+                                    f"Remainder to savings - "
+                                    f"{narration}"
+                                ),
+                                bank_txn_date=txn_date,
+                                posted_by=current_user.username
+                            )
+                        )
+
+
+                        # -----------------------------------------
+                        # SAVINGS CONTROL
+                        # -----------------------------------------
+
                         gl_savings.balance += remaining
-                        db.session.add(gl_savings)
-                        db.session.add(Transaction(
-                            txn_no=f"TXN{uuid.uuid4().hex[:12].upper()}",
-                            member_no="M000GL",
-                            account_no=gl_savings.account_number,
-                            gl_account="SAVINGS_CONTROL",
-                            tran_type="LIABILITY",
-                            debit_amount=Decimal("0"),
-                            credit_amount=remaining,
-                            running_balance=gl_savings.balance,
-                            reference=txn_ref,
-                            narration=f"Savings control credit",
-                            bank_txn_date=txn_date,
-                            posted_by=current_user.username
-                        ))
 
-                # FINAL COMMIT
+                        gl_savings.updated_at = datetime.utcnow()
+
+                        db.session.add(gl_savings)
+
+
+                        db.session.add(
+                            Transaction(
+                                txn_no=(
+                                    f"TXN"
+                                    f"{uuid.uuid4().hex[:12].upper()}"
+                                ),
+                                member_no="M000GL",
+                                account_no=gl_savings.account_number,
+                                gl_account="SAVINGS_CONTROL",
+                                tran_type="LIABILITY",
+                                debit_amount=Decimal("0.00"),
+                                credit_amount=remaining,
+                                running_balance=gl_savings.balance,
+                                reference=txn_ref,
+                                narration=(
+                                    "Savings control credit"
+                                ),
+                                bank_txn_date=txn_date,
+                                posted_by=current_user.username
+                            )
+                        )
+
+
+                # =================================================
+                # COMMIT
+                # =================================================
+
                 db.session.commit()
+
                 success += 1
 
+
             except Exception as e:
+
                 db.session.rollback()
+
                 failed.append({
                     "row": idx + 1,
                     "member_no": row.get("member_no"),
                     "error": str(e)
                 })
+
+
+        # ========================================================
+        # RESULTS
+        # ========================================================
 
         return render_template(
             "admin/upload_results.html",
@@ -1907,7 +2672,16 @@ def upload_bank_postings():
             success_count=success
         )
 
-    return render_template("admin/upload_bank_postings.html", form=form)
+
+    # ============================================================
+    # GET
+    # ============================================================
+
+    return render_template(
+        "admin/upload_bank_postings.html",
+        form=form
+    )
+
 ##PAR dashboard
 def get_par_metrics():
     sql = """
@@ -1977,7 +2751,8 @@ def dashboard():
     # ----------------------------
     total_share_capital = db.session.query(
         func.coalesce(func.sum(SaccoAccount.balance), 0)
-    ).filter(SaccoAccount.account_type == 'SHARE_CAPITAL').scalar()
+    ).filter(SaccoAccount.account_type == 'SHARE_CAPITAL',
+    SaccoAccount.member_no != 'M000GL').scalar()
 
     # ----------------------------
     # 4. TOTAL LOANS OUTSTANDING
@@ -4780,45 +5555,82 @@ def fetch_member_loan_schedules(member_no):
 
     return jsonify({"schedules": rows})
 
-### upload PDF statements
 
-@admin_bp.route('/bank-pdf', methods=['GET'])
+# ============================================================
+# CONVET BANK PDF TO EXCEL
+# ============================================================
+
+import os
+import re
+import uuid
+from datetime import datetime
+from collections import defaultdict
+
+import pdfplumber
+import pandas as pd
+
+from flask import (
+    request,
+    redirect,
+    url_for,
+    render_template,
+    flash,
+    send_file,
+    current_app
+)
+
+from flask_login import login_required
+from werkzeug.utils import secure_filename
+
+from rapidfuzz import process, fuzz
+
+from sacco_app.extensions import db
+
+
+# ============================================================
+# UPLOAD PDF
+# ============================================================
+
+@admin_bp.route("/bank-pdf", methods=["GET"])
 @login_required
 def bank_pdf_form():
-    return render_template('admin/bank_pdf_upload.html')
+    return render_template("admin/bank_pdf_upload.html")
 
 
-@admin_bp.route('/bank-pdf/upload', methods=['POST'])
+@admin_bp.route("/bank-pdf/upload", methods=["POST"])
 @login_required
 def bank_pdf_upload():
 
-    if 'pdf_file' not in request.files:
+    if "pdf_file" not in request.files:
         flash("No file selected", "danger")
-        return redirect(url_for('admin.bank_pdf_form'))
+        return redirect(url_for("admin.bank_pdf_form"))
 
-    pdf_file = request.files['pdf_file']
+    pdf_file = request.files["pdf_file"]
 
-    if pdf_file.filename == '':
+    if pdf_file.filename == "":
         flash("No file selected", "danger")
-        return redirect(url_for('admin.bank_pdf_form'))
+        return redirect(url_for("admin.bank_pdf_form"))
 
-    if not pdf_file.filename.lower().endswith('.pdf'):
+    if not pdf_file.filename.lower().endswith(".pdf"):
         flash("Only PDF files are allowed", "danger")
-        return redirect(url_for('admin.bank_pdf_form'))
+        return redirect(url_for("admin.bank_pdf_form"))
 
     original_name = secure_filename(pdf_file.filename)
     unique_id = uuid.uuid4().hex
 
     pdf_filename = f"{unique_id}_{original_name}"
+
     pdf_path = os.path.join(
-        current_app.config['UPLOAD_FOLDER'],
+        current_app.config["UPLOAD_FOLDER"],
         pdf_filename
     )
 
     pdf_root, _ = os.path.splitext(pdf_filename)
+
     excel_filename = pdf_root + ".xlsx"
+
     excel_path = os.path.join(
-        current_app.config['UPLOAD_FOLDER'],
+        current_app.config["UPLOAD_FOLDER"],
         excel_filename
     )
 
@@ -4827,288 +5639,1411 @@ def bank_pdf_upload():
 
     pdf_file.save(pdf_path)
 
-    # ---------------- SAFE CONVERSION ----------------
+    # --------------------------------------------------------
+    # CONVERT
+    # --------------------------------------------------------
+
     try:
-        convert_bank_pdf_to_excel(pdf_path, excel_path)
+
+        convert_bank_pdf_to_excel(
+            pdf_path,
+            excel_path
+        )
+
     except Exception as e:
-        current_app.logger.error(e)
-        flash(f"PDF conversion failed: {e}", "danger")
-        return redirect(url_for('admin.bank_pdf_form'))
 
-    # ---------------- ENSURE FILE EXISTS ----------------
+        current_app.logger.exception(
+            "PDF conversion failed"
+        )
+
+        flash(
+            f"PDF conversion failed: {e}",
+            "danger"
+        )
+
+        return redirect(
+            url_for("admin.bank_pdf_form")
+        )
+
+    # --------------------------------------------------------
+    # VERIFY
+    # --------------------------------------------------------
+
     if not os.path.exists(excel_path):
-        flash("Excel file was not generated.", "danger")
-        return redirect(url_for('admin.bank_pdf_form'))
 
-    flash("PDF converted successfully", "success")
+        flash(
+            "Excel file was not generated.",
+            "danger"
+        )
+
+        return redirect(
+            url_for("admin.bank_pdf_form")
+        )
+
+    flash(
+        "PDF converted successfully",
+        "success"
+    )
 
     return send_file(
         excel_path,
         as_attachment=True,
         download_name=excel_filename
     )
-###FIND MEMBER IN THE MEMBER TABLE
-from rapidfuzz import process, fuzz
 
-def find_member_by_name(session, name):
-    """
-    Attempts to find a member using name.
-    Returns (member_no, confidence) or (None, 0)
-    """
 
-    if not name:
+# ============================================================
+# NORMALIZE TEXT
+# ============================================================
+
+def clean_text(value):
+    if not value:
+        return ""
+
+    value = str(value)
+
+    value = value.replace("\n", " ")
+    value = re.sub(r"\s+", " ", value)
+
+    return value.strip()
+
+
+# ============================================================
+# MEMBER LOOKUP
+# ============================================================
+
+#def find_member_by_name(session, name):
+
+   # if not name:
+      ###  return None, 0
+
+    #name = clean_text(name).upper()
+
+    #members = session.execute( db.text("""SELECT member_no, name FROM members WHERE name IS NOT NULL """
+        #)
+    #).fetchall()
+
+    #if not members:
+      #  return None, 0
+
+    # --------------------------------------------------------
+    # EXACT MATCH
+    # --------------------------------------------------------
+
+    #for member in members:
+
+        #member_name = clean_text(
+            #member.name   ).upper()
+
+        #if member_name == name:
+
+          #  return ( member.member_no,  100           )
+
+    # --------------------------------------------------------
+    # FUZZY MATCH
+    # --------------------------------------------------------
+"""
+
+    choices = {}
+
+    for member in members:
+
+        member_name = clean_text(
+            member.name
+        ).upper()
+
+        if member_name:
+
+            choices[member_name] = (
+                member.member_no
+            )
+
+    if not choices:
         return None, 0
 
-    name = name.upper().strip()
-
-    members = session.execute(
-        "SELECT member_no, full_name FROM members"
-    ).fetchall()
-
-    if not members:
-        return None, 0
-
-    # Exact match first
-    for m in members:
-        if m.name.upper() == name:
-            return m.member_no, 100
-
-    # Fuzzy match
-    choices = {m.name.upper(): m.member_no for m in members}
-
-    match, score, _ = process.extractOne(
+    result = process.extractOne(
         name,
         choices.keys(),
         scorer=fuzz.token_sort_ratio
     )
 
-    if score >= 85:  # SAFE threshold
-        return choices[match], score
+    if not result:
+        return None, 0
+
+    match, score, _ = result
+
+    if score >= 80:
+
+        return (
+            choices[match],
+            score
+        )
 
     return None, score
 
-####EXTRACT NAME FROM PDF
+"""
+
+# ============================================================
+# EXTRACT MEMBER NUMBER
+# ============================================================
+def normalize_member_no(tx_details):
+
+    if not tx_details:
+        return ""
+
+    # --------------------------------------------------------
+    # Convert to uppercase for consistent matching.
+    # --------------------------------------------------------
+
+    text = str(tx_details).upper()
+
+    # --------------------------------------------------------
+    # OCR correction:
+    #
+    # MO291 -> M0291
+    #
+    # IMPORTANT:
+    # This is used ONLY for member-number detection.
+    # It does NOT modify the narration.
+    # --------------------------------------------------------
+
+    text = text.replace(
+        "O",
+        "0"
+    )
+
+    # --------------------------------------------------------
+    # Normalize whitespace.
+    # --------------------------------------------------------
+
+    text = re.sub(
+        r"\s+",
+        " ",
+        text
+    ).strip()
+
+    # ========================================================
+    # PRIMARY MEMBER REFERENCE
+    #
+    # Valid examples:
+    #
+    #   #0020
+    #   #0016
+    #   #0119
+    #   #0007
+    #   #0209
+    #   #0303
+    #   #293
+    #   #294
+    #   #M0306
+    #   #m0307
+    #   #M0308
+    #   #M0309
+    #   #MO291   -> becomes #M0291 after O->0
+    #
+    # The (?!\d) is important.
+    #
+    # It prevents something like:
+    #
+    #   #254769394778
+    #
+    # from being incorrectly interpreted as M2547.
+    # ========================================================
+
+    match = re.search(
+        r"#\s*M?\s*(\d{1,4})(?!\d)",
+        text
+    )
+
+    if match:
+
+        number = match.group(1)
+
+        return (
+            f"M{int(number):04d}"
+        )
+
+    # ========================================================
+    # FALLBACK
+    #
+    # Some bank records may contain an explicit M reference
+    # without the #.
+    #
+    # Examples:
+    #
+    #   M0308
+    #   M0309
+    #
+    # Do NOT use a general 1-4 digit search.
+    # ========================================================
+
+    match = re.search(
+        r"\bM\s*(\d{1,4})(?!\d)",
+        text
+    )
+
+    if match:
+
+        number = match.group(1)
+
+        return (
+            f"M{int(number):04d}"
+        )
+
+    # ========================================================
+    # NO RELIABLE MEMBER NUMBER
+    # ========================================================
+
+    return ""    
 def extract_name(tx_details):
-    """
-    Extracts name from transaction details line.
-    Example: 00222~ALVIN MAINA
-    """
+
+    if not tx_details:
+        return ""
+
+    # --------------------------------------------------------
+    # Example:
+    #
+    # 00222~ALVIN MAINA
+    # --------------------------------------------------------
 
     if "~" in tx_details:
+
         parts = tx_details.split("~")
+
         if len(parts) >= 2:
-            return parts[-1].strip().upper()
+
+            name = parts[-1]
+
+            # Remove trailing transaction information
+            name = re.split(
+                r"\b(?:MPESA|PESALINK|PAYMENT|TRANSFER)\b",
+                name,
+                flags=re.IGNORECASE
+            )[0]
+
+            return clean_text(
+                name
+            ).upper()
 
     return ""
-####EXTRACT NAME FROM PDF_test
-import re
-import pdfplumber
-import pandas as pd
-from datetime import datetime
-from collections import defaultdict
 
 
-# ---------------------------------------------------
-# 1. IDENTIFY REAL TRANSACTION DETAILS
-# ---------------------------------------------------
-def is_transaction_line(text: str) -> bool:
+# ============================================================
+# DATE DETECTION
+# ============================================================
+
+DATE_PATTERN = re.compile(
+    r"\b\d{2}/\d{2}/\d{4}\b"
+)
+
+
+def extract_date(text):
+
+    if not text:
+        return None
+
+    match = DATE_PATTERN.search(
+        text
+    )
+
+    if not match:
+        return None
+
+    try:
+
+        return datetime.strptime(
+            match.group(0),
+            "%d/%m/%Y"
+        )
+
+    except ValueError:
+
+        return None
+
+
+# ============================================================
+# MONEY
+# ============================================================
+
+MONEY_PATTERN = re.compile(
+    r"^-?[\d,]+\.\d{2}$"
+)
+
+
+def extract_money_values(texts):
+
+    values = []
+
+    for text in texts:
+
+        text = text.strip()
+
+        if not MONEY_PATTERN.fullmatch(
+            text
+        ):
+            continue
+
+        try:
+
+            values.append(
+                float(
+                    text.replace(",", "")
+                )
+            )
+
+        except ValueError:
+            pass
+
+    return values
+
+
+# ============================================================
+# CREDIT DETECTION
+# ============================================================
+
+def contains_credit(text):
+
     if not text:
         return False
 
     t = text.upper()
 
-    if any(k in t for k in ["MPESA", "PESALINK", "POS", "CHQ", "CHEQUE", "01134211013100"]):
-        return True
+    credit_patterns = [
 
-    # phone / reference numbers
-    if re.search(r"\d{10,}", t):
-        return True
+        r"\bCR\b",
 
-    return False
+        r"\bCREDIT\b",
+
+        r"\bCR\."
+
+    ]
+
+    return any(
+        re.search(pattern, t)
+        for pattern in credit_patterns
+    )
 
 
-# ---------------------------------------------------
-# 2. EXTRACT CLEAN TX DETAILS FROM SAME ROW
-# ---------------------------------------------------
-def extract_clean_tx_details_from_row(row_words):
-    """
-    Extracts ONLY the transaction-details column.
-    Stops when numeric money columns start.
-    """
+# ============================================================
+# DEBIT DETECTION
+# ============================================================
 
-    parts = []
+def contains_debit(text):
 
-    for w in row_words:
-        text = w["text"]
+    if not text:
+        return False
 
-        # Stop once money columns begin
-        if re.fullmatch(r"[\d,]+\.\d{2}", text):
-            break
+    t = text.upper()
 
-        # Skip standalone dates
-        if re.match(r"\d{2}/\d{2}/\d{4}", text):
-            continue
+    debit_patterns = [
 
-        parts.append(text)
+        r"\bDR\b",
 
-    line = " ".join(parts).strip()
+        r"\bDEBIT\b",
 
-    if is_transaction_line(line):
-        return line
+        r"\bDR\."
+
+    ]
+
+    return any(
+        re.search(pattern, t)
+        for pattern in debit_patterns
+    )
+
+
+# ============================================================
+# MEMBER NUMBER IN BLOCK
+# ============================================================
+
+def find_member_no_in_block(block_text):
+
+    member_no = normalize_member_no(
+        block_text
+    )
+
+    if member_no:
+
+        return member_no
 
     return ""
 
 
-# ---------------------------------------------------
-# 3. NORMALIZE MEMBER NUMBER (SAFE)
-# ---------------------------------------------------
-def normalize_member_no(tx_details: str) -> str:
-    if not tx_details:
+# ============================================================
+# EXTRACT NARRATION
+# ============================================================
+
+def extract_transaction_narration(block):
+
+    if not block:
         return ""
 
-    text = tx_details.upper().replace("O", "0")
+    lines = []
 
-    # STRICT: must follow # or ~
-    match = re.search(r"[#~ ](M?\d{2,5})\b", text)
-    if not match:
+    for line in block:
+        line = clean_text(line)
+
+        if line:
+            lines.append(line)
+
+    if not lines:
         return ""
 
-    digits = re.findall(r"\d", match.group(1))
-    if not digits:
+    # =========================================================
+    # FIRST LINE
+    # =========================================================
+
+    first_line = lines[0]
+
+    # Remove transaction date at beginning
+    first_line = re.sub(
+        r"^\s*\d{2}/\d{2}/\d{4}\s+",
+        "",
+        first_line,
+        count=1
+    )
+
+    # Find the next transaction date.
+    # Everything before it belongs to the first row.
+    trailing_date = re.search(
+        r"\s+\d{2}/\d{2}/\d{4}\b",
+        first_line
+    )
+
+    if trailing_date:
+
+        first_details = first_line[
+            :trailing_date.start()
+        ].strip()
+
+    else:
+
+        first_details = first_line
+
+    # =========================================================
+    # IMPORTANT:
+    #
+    # If the first line ends with "#m", "#" or "~",
+    # it means the Transaction Details continue on the
+    # next PDF line.
+    #
+    # Do NOT append the phone number from the first line.
+    # =========================================================
+
+    first_details = re.sub(
+        r"\s+\d{8,20}\b\s*$",
+        "",
+        first_details
+    )
+
+    first_details = clean_text(
+        first_details
+    )
+
+    details_parts = []
+
+    if first_details:
+        details_parts.append(
+            first_details
+        )
+
+    # =========================================================
+    # CONTINUATION LINES
+    # =========================================================
+
+    for line in lines[1:]:
+
+        line = clean_text(line)
+
+        if not line:
+            continue
+
+        # -----------------------------------------------------
+        # If this line begins with the continuation of "#m"
+        # or "#" from the previous line, it belongs to the
+        # Transaction Details.
+        # -----------------------------------------------------
+
+        if details_parts:
+
+            previous = details_parts[-1]
+
+            if re.search(
+                r"#\s*[M0-9]*$",
+                previous,
+                flags=re.IGNORECASE
+            ):
+
+                # Remove phone number and financial columns
+                continuation = re.split(
+                    r"\s+\d{8,20}\b",
+                    line,
+                    maxsplit=1
+                )[0].strip()
+
+                if continuation:
+                    details_parts[-1] = (
+                        previous
+                        + continuation
+                    )
+
+                continue
+
+        # -----------------------------------------------------
+        # Ignore pure financial/date rows
+        # -----------------------------------------------------
+
+        if re.fullmatch(
+            r"[\d,]+\.\d{2}"
+            r"(?:\s+(?:CR|DR))?",
+            line,
+            flags=re.IGNORECASE
+        ):
+            continue
+
+        # -----------------------------------------------------
+        # Otherwise this is a normal continuation line.
+        # -----------------------------------------------------
+
+        details_parts.append(
+            line
+        )
+
+    # =========================================================
+    # RECONSTRUCT TRANSACTION DETAILS
+    # =========================================================
+
+    transaction_details = clean_text(
+        " ".join(details_parts)
+    )
+
+    # Remove spaces around "~"
+    transaction_details = re.sub(
+        r"\s*~\s*",
+        "~",
+        transaction_details
+    )
+
+    transaction_details = clean_text(
+        transaction_details
+    )
+
+    # =========================================================
+    # FIRST 30 CHARACTERS ONLY
+    # =========================================================
+
+    return transaction_details[:35]
+    # ============================================================
+# FIND CREDIT AMOUNT
+# ============================================================
+
+def find_credit_amount(
+    block_lines
+):
+
+    all_text = []
+
+    for line in block_lines:
+
+        all_text.extend(
+            clean_text(line).split()
+        )
+
+    numeric_values = (
+        extract_money_values(
+            all_text
+        )
+    )
+
+    if not numeric_values:
+        return 0.0
+
+    # --------------------------------------------------------
+    # Most bank statements have:
+    #
+    # Debit | Credit | Balance
+    #
+    # For credit-only transactions:
+    #
+    # 0.00 | CREDIT | BALANCE
+    #
+    # --------------------------------------------------------
+
+    if len(numeric_values) >= 3:
+
+        debit = numeric_values[0]
+        credit = numeric_values[1]
+
+        if debit == 0 and credit > 0:
+
+            return credit
+
+    # --------------------------------------------------------
+    # Two values:
+    #
+    # Credit | Balance
+    # --------------------------------------------------------
+
+    if len(numeric_values) == 2:
+
+        first = numeric_values[0]
+        second = numeric_values[1]
+
+        if first > 0:
+
+            return first
+
+        if second > 0:
+
+            return second
+
+    # --------------------------------------------------------
+    # Fallback
+    # --------------------------------------------------------
+
+    positive = [
+        x for x in numeric_values
+        if x > 0
+    ]
+
+    if positive:
+
+        return positive[0]
+
+    return 0.0
+
+
+# ============================================================
+# BUILD TRANSACTION BLOCKS
+# ============================================================
+def build_transaction_blocks(page):
+
+    words = page.extract_words(
+        use_text_flow=False,
+        keep_blank_chars=False
+    )
+
+    if not words:
+        return []
+
+    # --------------------------------------------------------
+    # Group words by approximate Y position
+    # --------------------------------------------------------
+
+    rows_by_y = defaultdict(list)
+
+    for word in words:
+
+        y = round(
+            float(word["top"]),
+            2
+        )
+
+        rows_by_y[y].append(word)
+
+    # --------------------------------------------------------
+    # Build ordered PDF rows
+    # --------------------------------------------------------
+
+    sorted_rows = []
+
+    for y in sorted(rows_by_y.keys()):
+
+        row_words = sorted(
+            rows_by_y[y],
+            key=lambda w: w["x0"]
+        )
+
+        row_text = clean_text(
+            " ".join(
+                w["text"]
+                for w in row_words
+            )
+        )
+
+        if row_text:
+            sorted_rows.append(
+                (
+                    y,
+                    row_text
+                )
+            )
+
+    # --------------------------------------------------------
+    # IMPORTANT
+    #
+    # A transaction starts when the DATE is at the beginning
+    # of the row.
+    # --------------------------------------------------------
+
+    date_at_start = re.compile(
+        r"^\s*\d{2}/\d{2}/\d{4}\b"
+    )
+
+    blocks = []
+
+    current_block = []
+
+    for y, text in sorted_rows:
+
+        upper_text = text.upper()
+
+        if (
+            "REFERENCE NO" in upper_text
+            and "TRANSACTION DETAILS" in upper_text
+        ):
+            continue
+
+        if (
+            "TRANS DATE" in upper_text
+            and "BOOK BALANCE" in upper_text
+        ):
+            continue
+
+        if date_at_start.match(text):
+
+            if current_block:
+                blocks.append(
+                    current_block
+                )
+
+            current_block = [
+                text
+            ]
+
+        else:
+
+            if current_block:
+
+                current_block.append(
+                    text
+                )
+
+    if current_block:
+        blocks.append(
+            current_block
+        )
+
+    return blocks
+    
+    
+def build_transaction_detail_blocks(page):
+
+    words = page.extract_words(
+        use_text_flow=False,
+        keep_blank_chars=False
+    )
+
+    if not words:
+        return []
+
+    # --------------------------------------------------------
+    # PDF column boundaries
+    #
+    # Transaction Details starts around X=119
+    # Transaction Reference starts around X=406
+    #
+    # Therefore we only accept words whose X0 falls inside
+    # the Transaction Details column.
+    # --------------------------------------------------------
+
+    DETAILS_X_START = 110.0
+    DETAILS_X_END = 405.0
+
+    # --------------------------------------------------------
+    # Group words by approximate Y position
+    # --------------------------------------------------------
+
+    rows_by_y = defaultdict(list)
+
+    for word in words:
+
+        y = round(
+            float(word["top"]),
+            2
+        )
+
+        rows_by_y[y].append(word)
+
+    # --------------------------------------------------------
+    # Build ordered PDF rows
+    # --------------------------------------------------------
+
+    sorted_rows = []
+
+    for y in sorted(rows_by_y.keys()):
+
+        row_words = sorted(
+            rows_by_y[y],
+            key=lambda w: w["x0"]
+        )
+
+        # Full row text is used ONLY to detect
+        # the beginning of a new transaction.
+        row_text = clean_text(
+            " ".join(
+                w["text"]
+                for w in row_words
+            )
+        )
+
+        if not row_text:
+            continue
+
+        # ----------------------------------------------------
+        # Extract ONLY Transaction Details column words
+        # ----------------------------------------------------
+
+        detail_words = [
+            w
+            for w in row_words
+            if (
+                DETAILS_X_START
+                <= float(w["x0"])
+                < DETAILS_X_END
+            )
+        ]
+
+        detail_text = clean_text(
+            " ".join(
+                w["text"]
+                for w in detail_words
+            )
+        )
+
+        sorted_rows.append(
+            (
+                y,
+                row_text,
+                detail_text
+            )
+        )
+
+    # --------------------------------------------------------
+    # Transaction starts when DATE is at beginning of row
+    # --------------------------------------------------------
+
+    date_at_start = re.compile(
+        r"^\s*\d{2}/\d{2}/\d{4}\b"
+    )
+
+    detail_blocks = []
+
+    current_detail_lines = []
+
+    for y, row_text, detail_text in sorted_rows:
+
+        upper_text = row_text.upper()
+
+        # ----------------------------------------------------
+        # Ignore headers
+        # ----------------------------------------------------
+
+        if (
+            "REFERENCE NO" in upper_text
+            and "TRANSACTION DETAILS" in upper_text
+        ):
+            continue
+
+        if (
+            "TRANS DATE" in upper_text
+            and "BOOK BALANCE" in upper_text
+        ):
+            continue
+
+        # ----------------------------------------------------
+        # New transaction
+        # ----------------------------------------------------
+
+        if date_at_start.match(row_text):
+
+            if current_detail_lines:
+
+                detail_blocks.append(
+                    join_transaction_detail_lines(
+                        current_detail_lines
+                    )
+                )
+
+            current_detail_lines = []
+
+            if detail_text:
+                current_detail_lines.append(
+                    detail_text
+                )
+
+        else:
+
+            # ------------------------------------------------
+            # Continuation line.
+            #
+            # Only keep it if it belongs to the
+            # Transaction Details column.
+            # ------------------------------------------------
+
+            if current_detail_lines and detail_text:
+
+                current_detail_lines.append(
+                    detail_text
+                )
+
+    # --------------------------------------------------------
+    # Last transaction
+    # --------------------------------------------------------
+
+    if current_detail_lines:
+
+        detail_blocks.append(
+            join_transaction_detail_lines(
+                current_detail_lines
+            )
+        )
+
+    return detail_blocks
+    
+def join_transaction_detail_lines(lines):
+
+    if not lines:
         return ""
 
-    return f"M{''.join(digits).zfill(4)}"
+    result = ""
 
+    for line in lines:
 
-# ---------------------------------------------------
-# 4. MAIN CONVERTER (CREDIT-ONLY)
-# ---------------------------------------------------
-def convert_bank_pdf_to_excel(pdf_path, excel_path):
+        line = clean_text(line)
+
+        if not line:
+            continue
+
+        if not result:
+            result = line
+            continue
+
+        # ----------------------------------------------------
+        # Join PDF-wrapped transaction references without
+        # inserting an unwanted space.
+        #
+        # Examples:
+        #
+        #   ...#m + 0307
+        #   ...# + m0307
+        #   ...~ + 254...
+        #   ..._ + 400222
+        #   ...412673 + #m0308
+        # ----------------------------------------------------
+
+        if (
+            re.search(
+                r"(?:#m|#|~|_)$",
+                result,
+                flags=re.IGNORECASE
+            )
+            or re.match(
+                r"^[#~_]",
+                line
+            )
+        ):
+            result += line
+
+        else:
+            result += " " + line
+
+    return clean_text(result)
+# ============================================================
+# MAIN CONVERTER
+# ===========
+def convert_bank_pdf_to_excel(
+    pdf_path,
+    excel_path
+):
 
     rows = []
 
-    with pdfplumber.open(pdf_path) as pdf:
-        for page in pdf.pages:
+    skipped_blocks = []
 
-            words = page.extract_words(use_text_flow=False)
-            if not words:
-                continue
+    # --------------------------------------------------------
+    # OPEN PDF
+    # --------------------------------------------------------
 
-            # -----------------------------------
-            # GROUP WORDS BY VISUAL ROW (Y AXIS)
-            # -----------------------------------
-            rows_by_y = defaultdict(list)
-            for w in words:
-                rows_by_y[round(w["top"], 1)].append(w)
+    with pdfplumber.open(
+        pdf_path
+    ) as pdf:
 
-            sorted_rows = sorted(rows_by_y.items(), key=lambda x: x[0])
+        for page_number, page in enumerate(
+            pdf.pages,
+            start=1
+        ):
 
-            # -----------------------------------
-            # PROCESS EACH ROW
-            # -----------------------------------
-            for y, row_words in sorted_rows:
+            # ------------------------------------------------
+            # BUILD TRANSACTION BLOCKS
+            #
+            # Full blocks are used for:
+            # - date
+            # - credit/debit detection
+            # - credit amount
+            #
+            # ------------------------------------------------
 
-                # Sort left → right (CRITICAL)
-                row_words = sorted(row_words, key=lambda w: w["x0"])
-                texts = [w["text"] for w in row_words]
-                row_text = " ".join(texts).upper()
+            blocks = build_transaction_blocks(
+                page
+            )
 
-                # Must explicitly be a CREDIT row
-                if "CR" not in row_text:
-                    continue
+            # ------------------------------------------------
+            # BUILD TRANSACTION DETAILS ONLY
+            #
+            # This extracts ONLY the PDF's
+            # Transaction Details column.
+            #
+            # Transaction Reference 078CB...
+            # is excluded by X position.
+            #
+            # ------------------------------------------------
 
-                # Reject explicit debit rows
-                if any(x in row_text for x in [" DR", "DB", "DEBIT"]):
-                    continue
+            detail_blocks = build_transaction_detail_blocks(
+                page
+            )
 
-                # ---- DATE ----
-                date_match = next(
-                    (t for t in texts if re.match(r"\d{2}/\d{2}/\d{4}", t)),
-                    None
+            # ------------------------------------------------
+            # DEBUG PDF WORD POSITIONS
+            #
+            # Keep this temporarily so we can verify the
+            # actual PDF column positions.
+            # ------------------------------------------------
+
+            for word in page.extract_words(
+                use_text_flow=False,
+                keep_blank_chars=False
+            ):
+
+                current_app.logger.warning(
+                    "PDF WORD PAGE=%s TEXT=%r X0=%s X1=%s TOP=%s",
+                    page_number,
+                    word["text"],
+                    word["x0"],
+                    word["x1"],
+                    word["top"]
                 )
-                if not date_match:
+
+            # ------------------------------------------------
+            # DEBUG BLOCK COUNT
+            # ------------------------------------------------
+
+            current_app.logger.warning(
+                "BLOCK COUNT PAGE=%s FULL=%s DETAILS=%s",
+                page_number,
+                len(blocks),
+                len(detail_blocks)
+            )
+
+            # ------------------------------------------------
+            # PROCESS TRANSACTION BLOCKS
+            # ------------------------------------------------
+
+            for block_number, block in enumerate(
+                blocks,
+                start=1
+            ):
+
+                # ------------------------------------------------
+                # GET MATCHING TRANSACTION DETAILS BLOCK
+                # ------------------------------------------------
+
+                detail_index = block_number - 1
+
+                if detail_index < len(
+                    detail_blocks
+                ):
+
+                    transaction_details = (
+                        detail_blocks[
+                            detail_index
+                        ]
+                    )
+
+                else:
+
+                    transaction_details = ""
+
+                # ------------------------------------------------
+                # DEBUG TRANSACTION DETAILS
+                # ------------------------------------------------
+
+                current_app.logger.warning(
+                    "DETAIL DEBUG PAGE=%s BLOCK=%s: %s",
+                    page_number,
+                    block_number,
+                    transaction_details
+                )
+
+                current_app.logger.warning(
+                    "BLOCK DEBUG PAGE=%s BLOCK=%s:\n%s",
+                    page_number,
+                    block_number,
+                    "\n".join(block)
+                )
+
+                # ------------------------------------------------
+                # FULL BLOCK TEXT
+                #
+                # Used only for transaction-level information.
+                # Do NOT use this for member number/narration.
+                # ------------------------------------------------
+
+                block_text = clean_text(
+                    " ".join(block)
+                )
+
+                if not block_text:
                     continue
 
-                tx_date = datetime.strptime(date_match, "%d/%m/%Y")
+                # =================================================
+                # IGNORE BALANCE / NON-TRANSACTION BLOCKS
+                # =================================================
 
-                # -----------------------------------
-                # CREDIT-ONLY AMOUNT EXTRACTION
-                # -----------------------------------
-                numeric_values = []
-                for t in texts:
-                    if re.fullmatch(r"[\d,]+\.\d{2}", t):
-                        try:
-                            numeric_values.append(float(t.replace(",", "")))
-                        except ValueError:
-                            pass
+                block_upper = block_text.upper()
 
-                # Expect Debit | Credit | Balance
-                if len(numeric_values) < 2:
+                balance_phrases = [
+                    "BROUGHT FORWARD BALANCE",
+                    "BALANCE BROUGHT FORWARD",
+                    "CARRIED FORWARD BALANCE",
+                    "BALANCE CARRIED FORWARD",
+                    "BROUGHT FORWARD",
+                    "CARRIED FORWARD",
+                    "OPENING BALANCE",
+                    "CLOSING BALANCE"
+                ]
+
+                if any(
+                    phrase in block_upper
+                    for phrase in balance_phrases
+                ):
+
+                    current_app.logger.info(
+                        "Ignoring balance block - "
+                        "PAGE %s BLOCK %s: %s",
+                        page_number,
+                        block_number,
+                        block_text
+                    )
+
                     continue
 
-                debit = numeric_values[0]
-                credit = numeric_values[1]
+                # =================================================
+                # DATE
+                # =================================================
 
-                # Reject debits
-                if debit > 0:
+                tx_date = extract_date(
+                    block_text
+                )
+
+                if not tx_date:
                     continue
 
-                # Reject zero / invalid credits
-                if credit <= 0:
+                # =================================================
+                # CREDIT / DEBIT
+                # =================================================
+
+                has_credit = contains_credit(
+                    block_text
+                )
+
+                has_debit = contains_debit(
+                    block_text
+                )
+
+                # ------------------------------------------------
+                # If explicitly DR and no CR,
+                # reject transaction.
+                # ------------------------------------------------
+
+                if (
+                    has_debit
+                    and not has_credit
+                ):
+
                     continue
 
-                # -----------------------------------
-                # TRANSACTION DETAILS
-                # -----------------------------------
+                # =================================================
+                # CREDIT AMOUNT
+                # =================================================
 
-                # 1️⃣ SAME ROW (preferred)
-                tx_details = extract_clean_tx_details_from_row(row_words)
+                credit_amount = find_credit_amount(
+                    block
+                )
 
-                # 2️⃣ FALLBACK: LOOK ABOVE
-                if not tx_details:
-                    tx_lines = []
+                if credit_amount <= 0:
 
-                    for prev_y, prev_words in reversed(sorted_rows):
-                        if prev_y >= y:
-                            continue
+                    skipped_blocks.append({
+                        "page": page_number,
+                        "block": block_number,
+                        "reason": "No credit amount",
+                        "text": block_text
+                    })
 
-                        prev_words = sorted(prev_words, key=lambda w: w["x0"])
-                        prev_text = " ".join(w["text"] for w in prev_words).strip()
+                    continue
 
-                        # Stop at transaction boundary
+                # =================================================
+                # NARRATION
+                #
+                # EXACTLY FIRST 30 CHARACTERS OF THE
+                # TRANSACTION DETAILS COLUMN.
+                #
+                # NEVER use:
+                # - database member name
+                # - fuzzy matching
+                # - extracted name
+                # - transaction reference
+                # =================================================
+
+                narration = transaction_details[
+                    :35
+                ]
+
+                # =================================================
+                # MEMBER NUMBER
+                #
+                # ONLY search the Transaction Details column.
+                #
+                # The 078CB... Transaction Reference column
+                # is NOT included.
+                # =================================================
+
+                member_no = find_member_no_in_block(
+                    transaction_details
+                )
+
+                # =================================================
+                # PROTECTION AGAINST DATE BECOMING MEMBER NUMBER
+                # =================================================
+
+                if member_no:
+
+                    date_years = re.findall(
+                        r"\b\d{4}\b",
+                        block_text
+                    )
+
+                    for year in date_years:
+
                         if (
-                            "CR" in prev_text.upper() or
-                            re.search(r"\d{2}/\d{2}/\d{4}", prev_text)
+                            member_no
+                            == f"M{year}"
                         ):
+
+                            member_no = ""
+
                             break
 
-                        if is_transaction_line(prev_text):
-                            tx_lines.insert(0, prev_text)
-
-                    tx_details = " ".join(tx_lines).strip()
-
-                member_no = normalize_member_no(tx_details)
-                narration = tx_details[:35] if tx_details else ""
+                # =================================================
+                # KEEP VALID TRANSACTION EVEN IF MEMBER UNKNOWN
+                # =================================================
 
                 rows.append({
+
                     "bank_txn_date": tx_date,
-                    "credit_amount": credit,
-                    "narration": narration,
+
+                    "credit_amount": (
+                        round(
+                            credit_amount,
+                            2
+                        )
+                    ),
+
                     "member_no": member_no,
-                    "transaction_details": tx_details
+
+                    "narration": narration,
+
+                    "transaction_details": (
+                        transaction_details
+                    ),
+
+                    "source_page": page_number
+
                 })
 
+    # ========================================================
+    # VALIDATION
+    # ========================================================
+
     if not rows:
-        raise ValueError("No valid credit transactions found")
 
-    # -----------------------------------
-    # EXPORT TO EXCEL
-    # -----------------------------------
-    df = pd.DataFrame(rows)
-    df["credit_amount"] = df["credit_amount"].astype(float)
+        raise ValueError(
+            "No valid credit transactions found"
+        )
 
-    df.to_excel(excel_path, index=False)
+    # ========================================================
+    # DATAFRAME
+    # ========================================================
 
+    df = pd.DataFrame(
+        rows
+    )
+
+    df["credit_amount"] = (
+        df["credit_amount"]
+        .astype(float)
+        .round(2)
+    )
+
+    # --------------------------------------------------------
+    # SORT CHRONOLOGICALLY
+    # --------------------------------------------------------
+
+    df = df.sort_values(
+        by=[
+            "bank_txn_date",
+            "source_page"
+        ]
+    )
+
+    # ========================================================
+    # EXCEL EXPORT
+    # ========================================================
+
+    df.to_excel(
+        excel_path,
+        index=False
+    )
+
+    # ========================================================
+    # LOGGING
+    # ========================================================
+
+    current_app.logger.info(
+        "PDF conversion complete. "
+        "Transactions extracted: %s",
+        len(df)
+    )
+
+    current_app.logger.info(
+        "Transactions without member number: %s",
+        len(
+            df[
+                df["member_no"]
+                .fillna("")
+                .eq("")
+            ]
+        )
+    )
+
+    # ========================================================
+    # SKIPPED TRANSACTIONS
+    # ========================================================
+
+    if skipped_blocks:
+
+        current_app.logger.warning(
+            "Skipped transaction blocks: %s",
+            len(skipped_blocks)
+        )
+
+        for item in skipped_blocks[:20]:
+
+            current_app.logger.warning(
+                "PAGE %s BLOCK %s: %s",
+                item["page"],
+                item["block"],
+                item["reason"]
+            )
 ###LIST LOANS PENDING
 @admin_bp.route('/loans')
 @login_required
@@ -6634,7 +8569,6 @@ def export_monthly_balances():
     )
     
 from sqlalchemy import desc
-
 @admin_bp.route("/monthly-balances")
 @login_required
 def monthly_balances():
@@ -6646,22 +8580,48 @@ def monthly_balances():
     year = request.args.get("year", type=int)
     month = request.args.get("month", type=int)
 
+    # Month names for Jinja
+    month_names = {
+        1: "January",
+        2: "February",
+        3: "March",
+        4: "April",
+        5: "May",
+        6: "June",
+        7: "July",
+        8: "August",
+        9: "September",
+        10: "October",
+        11: "November",
+        12: "December"
+    }
+
     query = MemberMonthlyBalance.query.join(Member)
 
-    # If filter applied
+    # --------------------------------------------------
+    # FILTER SELECTED
+    # --------------------------------------------------
+
     if year and month:
+
         query = query.filter(
             MemberMonthlyBalance.year == year,
             MemberMonthlyBalance.month == month
         )
+
+    # --------------------------------------------------
+    # NO FILTER - USE LATEST PROCESSED MONTH
+    # --------------------------------------------------
+
     else:
-        # 🔥 Get latest processed month automatically
+
         latest = MemberMonthlyBalance.query.order_by(
             MemberMonthlyBalance.year.desc(),
             MemberMonthlyBalance.month.desc()
         ).first()
 
         if latest:
+
             year = latest.year
             month = latest.month
 
@@ -6669,28 +8629,231 @@ def monthly_balances():
                 MemberMonthlyBalance.year == year,
                 MemberMonthlyBalance.month == month
             )
+
         else:
-            # No data yet
+
             return render_template(
                 "admin/monthly_balances.html",
                 balances=[],
                 pagination=None,
                 year=None,
-                month=None
+                month=None,
+                month_name=None,
+                month_names=month_names
             )
 
-    pagination = query.order_by(Member.member_no).paginate(
+    # --------------------------------------------------
+    # PAGINATION
+    # --------------------------------------------------
+
+    pagination = query.order_by(
+        Member.member_no
+    ).paginate(
         page=page,
         per_page=per_page,
         error_out=False
     )
+
+    # Current month name
+    month_name = month_names.get(month)
 
     return render_template(
         "admin/monthly_balances.html",
         balances=pagination.items,
         pagination=pagination,
         year=year,
-        month=month
+        month=month,
+        month_name=month_name,
+        month_names=month_names
+    )
+    
+##LOAN VIEW ONLY MONTHLY
+from decimal import Decimal
+import calendar
+
+from flask import request, render_template
+from flask_login import login_required
+
+from sqlalchemy import func
+
+from sacco_app.extensions import db
+from sacco_app.models.monthly_balance import MemberMonthlyBalance
+from sacco_app.models.member import Member
+
+@admin_bp.route("/loan-balances")
+@login_required
+def loan_balances():
+
+    import calendar
+
+    # ============================================================
+    # SELECTED PERIOD
+    # ============================================================
+
+    year = request.args.get("year", type=int)
+    month = request.args.get("month", type=int)
+
+    # If no period selected, use latest processed month
+    if not year or not month:
+
+        latest = (
+            MemberMonthlyBalance.query
+            .order_by(
+                MemberMonthlyBalance.year.desc(),
+                MemberMonthlyBalance.month.desc()
+            )
+            .first()
+        )
+
+        if latest:
+            year = latest.year
+            month = latest.month
+        else:
+            year = datetime.now().year
+            month = datetime.now().month
+
+    month_name = calendar.month_name[month]
+
+    # ============================================================
+    # LOAN MEMBERS
+    #
+    # A member is considered to have an outstanding loan when
+    # closing_balance_loan > 0 for the selected month.
+    # ============================================================
+
+    loans = (
+        MemberMonthlyBalance.query
+        .join(
+            Member,
+            Member.member_no == MemberMonthlyBalance.member_no
+        )
+        .filter(
+            MemberMonthlyBalance.year == year,
+            MemberMonthlyBalance.month == month,
+            MemberMonthlyBalance.closing_balance_loan > 0
+        )
+        .order_by(
+            MemberMonthlyBalance.closing_balance_loan.desc()
+        )
+        .all()
+    )
+
+    # ============================================================
+    # TOTALS
+    # ============================================================
+
+    members_with_loans = len(loans)
+
+    # ------------------------------------------------------------
+    # Outstanding Principal
+    # ------------------------------------------------------------
+
+    outstanding_principal = sum(
+        (row.closing_balance_loan or 0)
+        for row in loans
+    )
+
+    # ------------------------------------------------------------
+    # Principal Due
+    # ------------------------------------------------------------
+
+    principal_due = sum(
+        (row.principal_due or 0)
+        for row in loans
+    )
+
+    # ------------------------------------------------------------
+    # Principal Paid
+    # ------------------------------------------------------------
+
+    principal_paid = sum(
+        (row.loan_paid or 0)
+        for row in loans
+    )
+
+    # ------------------------------------------------------------
+    # Principal Arrears
+    # ------------------------------------------------------------
+
+    principal_arrears = sum(
+        (row.principal_arrears or 0)
+        for row in loans
+    )
+
+    # ------------------------------------------------------------
+    # Interest Due
+    # ------------------------------------------------------------
+
+    interest_due = sum(
+        (row.interest_due or 0)
+        for row in loans
+    )
+
+    # ------------------------------------------------------------
+    # Interest Paid
+    # ------------------------------------------------------------
+
+    interest_paid = sum(
+        (row.interest_paid or 0)
+        for row in loans
+    )
+
+    # ------------------------------------------------------------
+    # Interest Accrued
+    # ------------------------------------------------------------
+
+    interest_accrued = sum(
+        (row.interest_accrued or 0)
+        for row in loans
+    )
+
+    # ------------------------------------------------------------
+    # Loan Disbursed
+    # ------------------------------------------------------------
+
+    loan_disbursed = sum(
+        (row.loan_disbursed or 0)
+        for row in loans
+    )
+
+    # ============================================================
+    # RENDER
+    # ============================================================
+
+    return render_template(
+        "admin/loan_balances.html",
+
+        loans=loans,
+
+        year=year,
+        month=month,
+        month_name=month_name,
+
+        # --------------------------------------------------------
+        # Summary cards
+        # --------------------------------------------------------
+
+        members_with_loans=members_with_loans,
+
+        outstanding_principal=outstanding_principal,
+
+        principal_due=principal_due,
+
+        principal_paid=principal_paid,
+
+        principal_arrears=principal_arrears,
+
+        loan_disbursed=loan_disbursed,
+
+        # --------------------------------------------------------
+        # Interest
+        # --------------------------------------------------------
+
+        interest_accrued=interest_accrued,
+
+        interest_due=interest_due,
+
+        interest_paid=interest_paid
     )
 
 
@@ -7792,7 +9955,7 @@ def activate_committee_member(id):
     flash("Member activated.", "success")
 
     return redirect(url_for('admin.committee_members'))
-
+    
 ##  LOAN AND INTEREST PAYMNENT SUMMARY 
 from datetime import date, timedelta
 from decimal import Decimal
@@ -8035,3 +10198,333 @@ def gl_account_monthly(activity_key):
         start_date=start_date,
         end_date=end_date - timedelta(days=1),
     )
+
+# SHARE CAPITAL TARGET + RECURRING ALLOCATION
+# Append this block to the END of the existing admin.py (the file defining admin_bp).
+# Allocation is manual only. Do not add hooks to deposit posting routes.
+
+from functools import wraps
+from decimal import Decimal, ROUND_HALF_UP
+from datetime import date, datetime
+from sqlalchemy import text
+
+SHARE_CAPITAL_GL_SAVINGS = "M000GL_SAVINGS"
+SHARE_CAPITAL_GL_CONTROL = "M000GL_SHARE_CAP"
+SHARE_CAPITAL_TYPES = ("SHARE_CAPITAL", "EQUITY")  # supports legacy EQUITY accounts
+
+
+def _share_capital_admin_only(view):
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        if not current_user.is_authenticated or current_user.role != "admin":
+            flash("You are not authorised to perform share-capital operations.", "danger")
+            return redirect(url_for("admin.dashboard"))
+        return view(*args, **kwargs)
+    return wrapped
+
+
+def _sc_money(value):
+    return Decimal(str(value if value is not None else "0.00")).quantize(
+        Decimal("0.01"), rounding=ROUND_HALF_UP
+    )
+
+
+def _sc_current_target(lock=False):
+    stmt = text("SELECT target_amount FROM share_capital_settings WHERE id=1" + (" FOR UPDATE" if lock else ""))
+    value = db.session.execute(stmt).scalar_one_or_none()
+    if value is None:
+        raise RuntimeError("Share Capital target is not configured. Open Share Capital Settings first.")
+    value = _sc_money(value)
+    if value <= 0:
+        raise RuntimeError("Share Capital target must be greater than zero.")
+    return value
+
+
+def _sc_get_member_pair(member_no, lock=True):
+    query = SaccoAccount.query.filter(
+        SaccoAccount.member_no == member_no,
+        SaccoAccount.status.ilike("active"),
+        SaccoAccount.account_type.in_(("SAVINGS",) + SHARE_CAPITAL_TYPES),
+    ).order_by(SaccoAccount.account_id)
+    if lock:
+        query = query.with_for_update()
+    accounts = query.all()
+    savings = next((a for a in accounts if a.account_type == "SAVINGS"), None)
+    share_accounts = [a for a in accounts if a.account_type in SHARE_CAPITAL_TYPES]
+    share = next((a for a in share_accounts if a.account_type == "SHARE_CAPITAL"), None)
+    if share is None and share_accounts:
+        share = share_accounts[0]
+    return savings, share
+
+
+def _sc_all_member_pairs(lock=True):
+    member_nos = [r[0] for r in db.session.query(Member.member_no)
+                  .filter(Member.member_no != "M000GL")
+                  .order_by(Member.member_no).all()]
+    pairs = []
+    for member_no in member_nos:
+        savings, share = _sc_get_member_pair(member_no, lock=lock)
+        if savings is not None and share is not None:
+            member = Member.query.filter_by(member_no=member_no).first()
+            pairs.append((member_no, member.name if member else member_no, savings, share))
+    return pairs
+
+
+def _sc_preview_rows():
+    target = _sc_current_target()
+    rows = []
+    totals = {"eligible": 0, "skipped": 0, "amount": Decimal("0.00"), "savings": Decimal("0.00")}
+    for member_no, member_name, savings, share in _sc_all_member_pairs(lock=False):
+        savings_balance = _sc_money(savings.balance)
+        share_balance = _sc_money(share.balance)
+        outstanding = max(Decimal("0.00"), target - share_balance)
+        amount = min(max(Decimal("0.00"), savings_balance), outstanding)
+        status = "Eligible" if amount > 0 else (
+            "Target reached" if outstanding <= 0 else "No available savings"
+        )
+        if amount > 0:
+            totals["eligible"] += 1
+            totals["amount"] += amount
+            totals["savings"] += savings_balance
+        else:
+            totals["skipped"] += 1
+        rows.append({
+            "member_no": member_no, "member_name": member_name,
+            "savings_balance": savings_balance, "share_balance": share_balance,
+            "target": target, "outstanding": outstanding, "amount": amount,
+            "savings_after": savings_balance - amount, "status": status,
+        })
+    return rows, totals, target
+
+
+def _sc_add_transaction(member_no, account_no, gl_account, debit, credit,
+                         running_balance, narration, reference, tran_type, posted_by, txn_date):
+    db.session.add(Transaction(
+        txn_no=f"SCA{uuid.uuid4().hex[:20].upper()}",
+        member_no=member_no,
+        account_no=account_no,
+        gl_account=gl_account,
+        debit_amount=_sc_money(debit),
+        credit_amount=_sc_money(credit),
+        running_balance=_sc_money(running_balance),
+        reference=reference,
+        narration=narration[:100],
+        bank_txn_date=txn_date,
+        tran_type=tran_type,
+        posted_by=(posted_by or "system")[:50],
+        created_at=datetime.utcnow(),
+    ))
+
+
+def _sc_next_batch(period, trigger_type, source_reference, target, username):
+    # Atomic per-month counter: safely increments for each manual allocation run.
+    number = db.session.execute(text("""
+        INSERT INTO share_capital_batch_counters(period, last_no)
+        VALUES (:period, 1)
+        ON CONFLICT (period) DO UPDATE
+          SET last_no = share_capital_batch_counters.last_no + 1
+        RETURNING last_no
+    """), {"period": period}).scalar_one()
+    batch_ref = f"SHARECAP-{period.replace('-', '')}-{int(number):04d}"
+    batch_id = db.session.execute(text("""
+        INSERT INTO share_capital_batches
+            (batch_ref, period, status, deduction_per_member, target_amount,
+             trigger_type, source_reference, executed_by, created_at)
+        VALUES (:ref, :period, 'PROCESSING', 0, :target,
+                :trigger, :source, :user, CURRENT_TIMESTAMP)
+        RETURNING id
+    """), {
+        "ref": batch_ref, "period": period, "target": target,
+        "trigger": trigger_type, "source": source_reference,
+        "user": (username or "system")[:100],
+    }).scalar_one()
+    return batch_id, batch_ref
+
+
+def _sc_post_member_allocation(member_no, member_name, savings, share, target,
+                               savings_control, share_control, batch_id, batch_ref,
+                               username, txn_date):
+    savings_before = _sc_money(savings.balance)
+    share_before = _sc_money(share.balance)
+    outstanding = max(Decimal("0.00"), target - share_before)
+    # Entire available savings balance is considered; no fixed KSh 2,000 cap.
+    amount = min(max(Decimal("0.00"), savings_before), outstanding)
+    if amount <= 0:
+        return Decimal("0.00")
+
+    savings.balance = savings_before - amount
+    share.balance = share_before + amount
+    savings_control.balance = _sc_money(savings_control.balance) - amount
+    share_control.balance = _sc_money(share_control.balance) + amount
+
+    # Member subledger: debit savings and credit share capital.
+    _sc_add_transaction(member_no, savings.account_number, "SAVINGS", amount, 0,
+        savings.balance, "Transfer from savings to share capital", batch_ref,
+        "SAVINGS", username, txn_date)
+    _sc_add_transaction(member_no, share.account_number, "SHARE_CAPITAL", 0, amount,
+        share.balance, "Share capital contribution", batch_ref,
+        "SHARE_CAPITAL", username, txn_date)
+
+    # Control subledger: debit savings liability and credit share-capital liability.
+    _sc_add_transaction("M000GL", savings_control.account_number, "SAVINGS_CONTROL", amount, 0,
+        savings_control.balance, f"Share capital transfer from savings control - {member_no}",
+        batch_ref, "LIABILITY", username, txn_date)
+    _sc_add_transaction("M000GL", share_control.account_number, "SHARE_CAPITAL_CONTROL", 0, amount,
+        share_control.balance, f"Share capital transfer to share capital control - {member_no}",
+        batch_ref, "LIABILITY", username, txn_date)
+
+    db.session.execute(text("""
+        INSERT INTO share_capital_allocations
+            (batch_id, member_no, savings_account_no, share_account_no,
+             amount, savings_before, savings_after, share_before, share_after, created_at)
+        VALUES (:batch_id, :member_no, :savings_no, :share_no,
+                :amount, :savings_before, :savings_after, :share_before, :share_after, CURRENT_TIMESTAMP)
+    """), {
+        "batch_id": batch_id, "member_no": member_no,
+        "savings_no": savings.account_number, "share_no": share.account_number,
+        "amount": amount, "savings_before": savings_before,
+        "savings_after": savings.balance, "share_before": share_before,
+        "share_after": share.balance,
+    })
+    return amount
+
+
+def _sc_finish_batch(batch_id, member_count, skipped_count, total_amount):
+    db.session.execute(text("""
+        UPDATE share_capital_batches
+        SET status='COMPLETED', member_count=:members, skipped_count=:skipped,
+            total_amount=:amount, completed_at=CURRENT_TIMESTAMP
+        WHERE id=:id
+    """), {"members": member_count, "skipped": skipped_count,
+          "amount": _sc_money(total_amount), "id": batch_id})
+
+
+@admin_bp.route("/share-capital", methods=["GET"])
+@login_required
+@_share_capital_admin_only
+def share_capital_dashboard():
+    rows, totals, target = _sc_preview_rows()
+    batches = db.session.execute(text("""
+        SELECT id, batch_ref, period, status, trigger_type, member_count,
+               skipped_count, total_amount, target_amount, executed_by, created_at
+        FROM share_capital_batches ORDER BY id DESC LIMIT 20
+    """)).mappings().all()
+    setting = db.session.execute(text("""
+        SELECT target_amount, effective_date, approval_reference, updated_by, updated_at
+        FROM share_capital_settings WHERE id=1
+    """)).mappings().first()
+    return render_template("admin/share_capital.html", rows=rows, totals=totals,
+        batches=batches, target=target, setting=setting, today=date.today().isoformat())
+
+
+@admin_bp.route("/share-capital/settings", methods=["POST"])
+@login_required
+@_share_capital_admin_only
+def update_share_capital_settings():
+    try:
+        new_target = _sc_money(request.form.get("target_amount"))
+        approval_reference = (request.form.get("approval_reference") or "").strip()
+        effective_date = datetime.strptime(request.form.get("effective_date"), "%Y-%m-%d").date()
+        if new_target <= 0:
+            raise ValueError("Target must be greater than zero.")
+        if effective_date > date.today():
+            raise ValueError("The effective date cannot be in the future. A future-dated target needs a separate scheduled-approval workflow.")
+        if not approval_reference:
+            raise ValueError("Enter the Board minute or approval reference.")
+
+        current = db.session.execute(text("""
+            SELECT target_amount FROM share_capital_settings WHERE id=1 FOR UPDATE
+        """)).scalar_one_or_none()
+        if current is None:
+            raise RuntimeError("Share Capital settings row is missing. Run the supplied migration first.")
+        old_target = _sc_money(current)
+        db.session.execute(text("""
+            UPDATE share_capital_settings
+            SET target_amount=:target, effective_date=:effective,
+                approval_reference=:approval, updated_by=:user, updated_at=CURRENT_TIMESTAMP
+            WHERE id=1
+        """), {"target": new_target, "effective": effective_date,
+              "approval": approval_reference, "user": current_user.username})
+        # Keep the existing SaccoAccount.limit field aligned for compatibility with other screens.
+        share_accounts = SaccoAccount.query.filter(SaccoAccount.account_type.in_(SHARE_CAPITAL_TYPES)).all()
+        for account in share_accounts:
+            account.limit = new_target
+        db.session.execute(text("""
+            INSERT INTO share_capital_setting_history
+                (old_target, new_target, effective_date, approval_reference, changed_by, changed_at)
+            VALUES (:old, :new, :effective, :approval, :user, CURRENT_TIMESTAMP)
+        """), {"old": old_target, "new": new_target, "effective": effective_date,
+              "approval": approval_reference, "user": current_user.username})
+        db.session.commit()
+        flash(f"Share Capital target updated from KSh {old_target:,.2f} to KSh {new_target:,.2f}.", "success")
+    except Exception as exc:
+        db.session.rollback()
+        flash(f"Could not update Share Capital target: {exc}", "danger")
+    return redirect(url_for("admin.share_capital_dashboard"))
+
+
+@admin_bp.route("/share-capital/execute", methods=["POST"])
+@login_required
+@_share_capital_admin_only
+def execute_share_capital_allocation():
+    try:
+        target = _sc_current_target(lock=True)
+        txn_date = date.today()
+        period = txn_date.strftime("%Y-%m")
+        pairs = _sc_all_member_pairs(lock=True)
+        savings_control = SaccoAccount.query.filter_by(account_number=SHARE_CAPITAL_GL_SAVINGS).with_for_update().first()
+        share_control = SaccoAccount.query.filter_by(account_number=SHARE_CAPITAL_GL_CONTROL).with_for_update().first()
+        if savings_control is None or share_control is None:
+            raise RuntimeError("Required control accounts M000GL_SAVINGS and M000GL_SHARE_CAP were not found.")
+
+        proposed_total = Decimal("0.00")
+        for _member_no, _name, savings, share in pairs:
+            proposed_total += min(max(Decimal("0.00"), _sc_money(savings.balance)),
+                                  max(Decimal("0.00"), target - _sc_money(share.balance)))
+        if _sc_money(savings_control.balance) < proposed_total:
+            raise RuntimeError("Savings control balance is below the total proposed transfer. Reconcile before posting.")
+
+        batch_id, batch_ref = _sc_next_batch(period, "MANUAL", None, target, current_user.username)
+        posted = skipped = 0
+        total = Decimal("0.00")
+        for member_no, member_name, savings, share in pairs:
+            amount = _sc_post_member_allocation(member_no, member_name, savings, share,
+                target, savings_control, share_control, batch_id, batch_ref,
+                current_user.username, txn_date)
+            if amount > 0:
+                posted += 1
+                total += amount
+            else:
+                skipped += 1
+        _sc_finish_batch(batch_id, posted, skipped, total)
+        db.session.commit()
+        flash(f"Share Capital batch {batch_ref} completed: {posted} members allocated, "
+              f"{skipped} skipped, total KSh {total:,.2f}.", "success")
+    except Exception as exc:
+        db.session.rollback()
+        current_app.logger.exception("Share Capital manual allocation failed")
+        flash(f"Share Capital allocation failed and was rolled back: {exc}", "danger")
+    return redirect(url_for("admin.share_capital_dashboard"))
+
+
+@admin_bp.route("/share-capital/batch/<int:batch_id>", methods=["GET"])
+@login_required
+@_share_capital_admin_only
+def share_capital_batch_detail(batch_id):
+    batch = db.session.execute(text("""
+        SELECT id, batch_ref, period, status, trigger_type, source_reference,
+               target_amount, member_count, skipped_count, total_amount,
+               executed_by, created_at, completed_at
+        FROM share_capital_batches WHERE id=:id
+    """), {"id": batch_id}).mappings().first()
+    if not batch:
+        flash("Share Capital batch not found.", "warning")
+        return redirect(url_for("admin.share_capital_dashboard"))
+    allocations = db.session.execute(text("""
+        SELECT member_no, savings_account_no, share_account_no, amount,
+               savings_before, savings_after, share_before, share_after, created_at
+        FROM share_capital_allocations WHERE batch_id=:id ORDER BY member_no
+    """), {"id": batch_id}).mappings().all()
+    return render_template("admin/share_capital_batch.html", batch=batch, allocations=allocations)
+
+
