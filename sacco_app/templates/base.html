@@ -152,6 +152,11 @@
     </div>
   </li>
 
+  <!-- SHARE CAPITAL -->
+  <li class="nav-item">
+    <a class="nav-link" href="{{ url_for('admin.share_capital_dashboard') }}">📈 Share Capital Allocation</a>
+  </li>
+
   <!-- ========================= -->
   <!-- LOANS -->
   <!-- ========================= -->
@@ -166,6 +171,8 @@
 		<li><a class="nav-link" href="{{ url_for('admin.loan_statement_new')}}">Loan Statement</a></li>
         <li><a class="nav-link" href="{{ url_for('admin.view_member_loan_schedules')}}">Loan Schedules</a></li>
 		<li><a class="nav-link" href="{{ url_for('admin.loans_view') }}">List All Loans</a></li>
+				<li><a class="nav-link" href="{{ url_for('admin.loan_balances') }}">Loan Balances</a></li>
+
 		<li><a class="nav-link" href="{{ url_for('admin.loan_arrears_view') }}">View Loan Arrears </a></li>
 		<li><a class="nav-link" href="{{ url_for('admin.loan_adjustment_page') }}">Loan adjust </a></li>
 		<li><a class="nav-link" href="{{ url_for('admin.loan_par_view') }}">Portfolio at Risk(PAR%)</a></li>
@@ -173,7 +180,7 @@
 		<li><a class="nav-link" href="{{ url_for('admin.member_guarantees') }}">Member Guarantees</a></li>
 		<li><a class="nav-link" href="{{ url_for('admin.active_loan_guarantors') }}">Active Loan Guarantors</a></li>
 
-
+    
         
       </ul>
     </div>
@@ -202,10 +209,7 @@
       <li><a class="dropdown-item" href="{{ url_for('admin.gl_report') }}">GL Report</a></li>
     </ul>
   </li>
-  <!-- Audit -->
-  <li class="nav-item">
-    <a class="nav-link" href="{{ url_for('admin.gl_account_summary') }}">🕵️GL Transaction Summary
-</a>
+
   <!-- coa_balances -->
   <li class="nav-item">
     <a class="nav-link" href="{{ url_for('admin.coa_balances') }}">🕵️ Chart Of Accounts</a>
@@ -219,7 +223,17 @@
   <li class="nav-item">
     <a class="nav-link" href="{{ url_for('admin.monthly_balances') }}">🕵️Monthly Balances</a>
   </li>
-  
+  <!-- Audit -->
+  <li class="nav-item">
+    <a class="nav-link" href="{{ url_for('admin.gl_account_summary') }}">🕵️Transaction Summary
+</a>
+  </li>
+  <li class="nav-item">
+    <a class="nav-link" href="{{ url_for('communication.send_balance') }}">
+        <i class="fas fa-sms"></i>
+        Send Balance SMS
+    </a>
+</li>
   <li class="nav-item">
       <a class="nav-link" href="{{ url_for('admin.apply_loan_page') }}">Apply Loan</a>
   </li>
