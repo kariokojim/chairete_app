@@ -1,0 +1,478 @@
+{% extends "base.html" %}
+
+{% block content %}
+
+<div class="container-fluid mt-3">
+
+    <!-- ===================================================== -->
+    <!-- MAIN SMS CARD -->
+    <!-- ===================================================== -->
+
+    <div class="card shadow">
+
+        <div class="card-header bg-primary text-white">
+
+            <h4 class="mb-0">
+                <i class="fas fa-sms"></i>
+                Member SMS Communication
+            </h4>
+
+        </div>
+
+        <div class="card-body">
+
+            <form method="POST">
+
+                {{ form.hidden_tag() }}
+
+                <!-- ================================================= -->
+                <!-- SMS TYPE -->
+                <!-- ================================================= -->
+
+                <div class="row">
+
+                    <div class="col-md-4">
+
+                        <label class="form-label fw-bold">
+                            SMS Type
+                        </label>
+
+                        {{ form.template(
+                            class="form-select",
+                            id="sms_type"
+                        ) }}
+
+                    </div>
+
+                    <div class="col-md-4 mt-4">
+
+                        <div class="form-check">
+
+                            {{ form.active_only(
+                                class="form-check-input"
+                            ) }}
+
+                            {{ form.active_only.label(
+                                class="form-check-label"
+                            ) }}
+
+                        </div>
+
+                    </div>
+
+                </div>
+
+                <hr>
+
+                <!-- ================================================= -->
+                <!-- MESSAGE -->
+                <!-- ================================================= -->
+
+                <div class="mb-3">
+
+                    <label class="form-label fw-bold">
+                        SMS Message
+                    </label>
+
+                    {{ form.message(
+                        class="form-control",
+                        rows="6",
+                        id="message"
+                    ) }}
+
+                    <small class="text-muted">
+
+                        Available placeholders:
+
+                        <code>{MEMBER_NO}</code>,
+                        <code>{NAME}</code>,
+                        <code>{SAVINGS}</code>,
+                        <code>{LOAN}</code>,
+                        <code>{INTEREST}</code>
+
+                    </small>
+
+                </div>
+
+                <!-- ================================================= -->
+                <!-- BUTTONS -->
+                <!-- ================================================= -->
+
+                <button
+                    type="submit"
+                    name="action"
+                    value="preview"
+                    class="btn btn-primary">
+
+                    <i class="fas fa-search"></i>
+
+                    Preview SMS
+
+                </button>
+
+                {% if preview %}
+
+                <button
+                    type="submit"
+                    name="action"
+                    value="send"
+                    class="btn btn-success"
+                    onclick="return confirm('Send SMS to {{ recipients }} recipients?');">
+
+                    <i class="fas fa-paper-plane"></i>
+
+                    Send SMS
+
+                </button>
+
+                {% endif %}
+
+            </form>
+
+        </div>
+
+    </div>
+
+
+    <!-- ========================================================= -->
+    <!-- STATISTICS -->
+    <!-- ========================================================= -->
+
+    {% if total_members > 0 or recipients > 0 %}
+
+    <div class="row mt-4">
+
+        <!-- TOTAL MEMBERS -->
+
+        <div class="col-md-3 mb-3">
+
+            <div class="card shadow-sm border-primary">
+
+                <div class="card-body">
+
+                    <small class="text-muted">
+                        Total Members
+                    </small>
+
+                    <h3 class="mb-0 text-primary">
+                        {{ total_members }}
+                    </h3>
+
+                </div>
+
+            </div>
+
+        </div>
+
+
+        <!-- RECIPIENTS -->
+
+        <div class="col-md-3 mb-3">
+
+            <div class="card shadow-sm border-success">
+
+                <div class="card-body">
+
+                    <small class="text-muted">
+                        Total Recipients
+                    </small>
+
+                    <h3 class="mb-0 text-success">
+                        {{ recipients }}
+                    </h3>
+
+                </div>
+
+            </div>
+
+        </div>
+
+
+        <!-- MISSING PHONE -->
+
+        <div class="col-md-3 mb-3">
+
+            <div class="card shadow-sm border-warning">
+
+                <div class="card-body">
+
+                    <small class="text-muted">
+                        Missing Phone
+                    </small>
+
+                    <h3 class="mb-0 text-warning">
+                        {{ missing_phone }}
+                    </h3>
+
+                </div>
+
+            </div>
+
+        </div>
+
+
+        <!-- ESTIMATED SMS -->
+
+        <div class="col-md-3 mb-3">
+
+            <div class="card shadow-sm border-info">
+
+                <div class="card-body">
+
+                    <small class="text-muted">
+                        Estimated SMS
+                    </small>
+
+                    <h3 class="mb-0 text-info">
+                        {{ estimated_sms }}
+                    </h3>
+
+                </div>
+
+            </div>
+
+        </div>
+
+    </div>
+
+    {% endif %}
+
+
+    <!-- ========================================================= -->
+    <!-- SMS PREVIEW -->
+    <!-- ========================================================= -->
+
+    {% if preview %}
+
+    <div class="card shadow mt-3">
+
+        <div class="card-header bg-success text-white">
+
+            <div class="d-flex justify-content-between align-items-center">
+
+                <h5 class="mb-0">
+
+                    <i class="fas fa-eye"></i>
+
+                    SMS Preview
+
+                </h5>
+
+                <span class="badge bg-light text-dark">
+
+                    Showing first {{ preview|length }}
+
+                </span>
+
+            </div>
+
+        </div>
+
+
+        <div class="card-body">
+
+
+            <!-- ================================================= -->
+            <!-- SUMMARY -->
+            <!-- ================================================= -->
+
+            <div class="alert alert-info">
+
+                <div class="row">
+
+                    <div class="col-md-3">
+
+                        <strong>
+                            Total Members
+                        </strong>
+
+                        <br>
+
+                        {{ total_members }}
+
+                    </div>
+
+
+                    <div class="col-md-3">
+
+                        <strong>
+                            Recipients
+                        </strong>
+
+                        <br>
+
+                        {{ recipients }}
+
+                    </div>
+
+
+                    <div class="col-md-3">
+
+                        <strong>
+                            Missing Phone
+                        </strong>
+
+                        <br>
+
+                        {{ missing_phone }}
+
+                    </div>
+
+
+                    <div class="col-md-3">
+
+                        <strong>
+                            Estimated Cost
+                        </strong>
+
+                        <br>
+
+                        KES {{ "{:,.2f}".format(estimated_cost) }}
+
+                    </div>
+
+                </div>
+
+            </div>
+
+
+            <!-- ================================================= -->
+            <!-- INDIVIDUAL SMS -->
+            <!-- ================================================= -->
+
+            {% for sms in preview %}
+
+            <div class="card mb-3 border-secondary">
+
+                <div class="card-header bg-light">
+
+                    <div class="d-flex justify-content-between align-items-center">
+
+                        <div>
+
+                            <strong>
+                                {{ sms.member_no }}
+                            </strong>
+
+                            -
+
+                            {{ sms.name }}
+
+                        </div>
+
+
+                        {% if sms.phone %}
+
+                        <span class="badge bg-success">
+
+                            {{ sms.phone }}
+
+                        </span>
+
+                        {% else %}
+
+                        <span class="badge bg-danger">
+
+                            No Phone
+
+                        </span>
+
+                        {% endif %}
+
+                    </div>
+
+                </div>
+
+
+                <div class="card-body">
+
+                    <div
+                        class="p-3 bg-light border rounded"
+                        style="white-space: pre-wrap;"
+                    >{{ sms.message }}</div>
+
+                </div>
+
+            </div>
+
+            {% endfor %}
+
+        </div>
+
+    </div>
+
+    {% endif %}
+
+</div>
+
+
+<!-- ============================================================= -->
+<!-- AUTOMATIC MESSAGE TEMPLATES -->
+<!-- ============================================================= -->
+
+<script>
+
+document.addEventListener("DOMContentLoaded", function () {
+
+    const smsType = document.getElementById("sms_type");
+
+    const message = document.getElementById("message");
+
+
+    const savingsTemplate =
+`Dear Member {MEMBER_NO}, Your SACCO Savings as at {date_text}. is  KES {SAVINGS}. Deposit via Paybill 400222,Account: 412673#{MEMBER_NO}. From PCEA Chairete SACCO`;
+
+
+    const loanTemplate =
+`Dear {MEMBER_NO}, Remember to pay your Monthly loan by every Last day of the Month. Your Loan Balance as at {date_text} is KES {LOAN}
+Deposit via Paybill 400222,Account: 412673#{MEMBER_NO} .PCEA Chairete SACCO`;
+
+
+    function loadTemplate() {
+
+        if (smsType.value === "LOAN") {
+
+            message.value = loanTemplate;
+
+        } else {
+
+            message.value = savingsTemplate;
+
+        }
+
+    }
+
+
+    /*
+     * Only load the automatic template
+     * when the message is empty.
+     *
+     * This prevents overwriting a message
+     * when the page is returned after Preview.
+     */
+
+    if (!message.value.trim()) {
+
+        loadTemplate();
+
+    }
+
+
+    /*
+     * Change template when SMS type changes.
+     */
+
+    smsType.addEventListener(
+        "change",
+        function () {
+
+            loadTemplate();
+
+        }
+    );
+
+});
+
+</script>
+
+{% endblock %}
