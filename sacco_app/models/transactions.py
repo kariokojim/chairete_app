@@ -35,7 +35,7 @@ class Transaction(db.Model):
     narration = db.Column(db.String(100), nullable=True)
     bank_txn_date = db.Column(db.Date, nullable=False)
 
-    tran_type = db.Column(db.String(10), nullable=False)
+    tran_type = db.Column(db.String(30), nullable=False)
 
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
     posted_by = db.Column(db.String(50), nullable=False)
