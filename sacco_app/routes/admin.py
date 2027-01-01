@@ -3290,7 +3290,7 @@ def member_statement_pdf():
 
     start_date = (
         datetime.strptime(start_str, "%Y-%m-%d").date()
-        if start_str else date(today.year, 1, 1)
+        if start_str else date(today.year - 1, 1, 1)
     )
 
     end_date = (
@@ -3960,7 +3960,7 @@ def savings_statement_pdf():
     if not member_no:
         flash("Member number is required.", "warning")
         return redirect(url_for('admin.savings_statement_form'))
-    start_date = datetime.strptime(start_str, "%Y-%m-%d").date() if start_str else date(today.year, 1, 1)
+    start_date = datetime.strptime(start_str, "%Y-%m-%d").date() if start_str else date(today.year - 1, 1, 1)
     end_date = datetime.strptime(end_str, "%Y-%m-%d").date() if end_str else today
 
     member = Member.query.filter_by(member_no=member_no).first()
@@ -4145,7 +4145,7 @@ def loan_statement_pdf():
         flash("Member number is required.", "warning")
         return redirect(url_for('admin.loan_statement_form'))
 
-    start_date = datetime.strptime(start_str, "%Y-%m-%d").date() if start_str else date(today.year, 1, 1)
+    start_date = datetime.strptime(start_str, "%Y-%m-%d").date() if start_str else date(today.year - 1, 1, 1)
     end_date = datetime.strptime(end_str, "%Y-%m-%d").date() if end_str else today
 
     member = Member.query.filter_by(member_no=member_no).first()
@@ -10031,7 +10031,7 @@ GL_ACCOUNTS = tuple(sorted({
 def get_gl_reporting_dates():
     today = date.today()
 
-    start_date = date(today.year, 1, 1)
+    start_date = date(today.year - 1, 1, 1)
     end_date = today + timedelta(days=1)
 
     return start_date, end_date
