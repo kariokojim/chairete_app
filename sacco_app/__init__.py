@@ -7,12 +7,15 @@ from .extensions import db, login_manager, migrate, csrf
 from sacco_app.utils.sidebar import SIDEBAR_ITEMS
 import calendar
 from flask_cors import CORS
+from flask_jwt_extended import JWTManager
 
 
 def create_app():
     app = Flask(__name__)
     CORS(app, resources={r"/admin/api/*": 
         { "origins": "*" }})
+    app.config["JWT_SECRET_KEY"] = "super-secret-key"
+    jwt = JWTManager(app)
     BASE_DIR = os.path.abspath(os.path.dirname(__file__))
 
     app.config['UPLOAD_FOLDER'] = os.path.join(
@@ -47,6 +50,11 @@ def create_app():
 
     from sacco_app.routes.admin import admin_bp
     app.register_blueprint(admin_bp)
+    from sacco_app.communication.routes import communication_bp
+    app.register_blueprint(
+    communication_bp,
+        url_prefix="/communication"
+        )
 
     # You can register staff/member blueprints here if you have them
     # from sacco_app.routes.staff import staff_bp
